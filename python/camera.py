@@ -119,7 +119,12 @@ def _fmt(val, unit: str, decimals: int = 1) -> str:
     return f"{round(float(val), decimals)}{unit}" if decimals else f"{int(val)}{unit}"
 
 
-def _draw_overlay(frame: np.ndarray, data: dict, elapsed: float = 0) -> np.ndarray:
+def _draw_overlay(
+    frame: np.ndarray,
+    data: dict,
+    elapsed: float = 0,
+    camera_name: str | None = None,
+) -> np.ndarray:
     """Append a sensor strip below the image; never draw over camera pixels."""
 
     # Nothing to do if the whole overlay is disabled
@@ -149,7 +154,8 @@ def _draw_overlay(frame: np.ndarray, data: dict, elapsed: float = 0) -> np.ndarr
     line_gap        = 6
 
     # ── Measure all lines to size the box ────────────────────────────────────
-    hdr_text  = f"  Video {video_time(elapsed)} | {now.strftime('%Y-%m-%d %H:%M:%S')}"
+    cam_prefix = f"{camera_name} | " if camera_name else ""
+    hdr_text  = f"  {cam_prefix}Video {video_time(elapsed)} | {now.strftime('%Y-%m-%d %H:%M:%S')}"
     time_text = f"  Last: {recorded}"
 
     sensor_texts  = [f"  {lbl:11s}: {val}  {config.STATUS_LABEL[st]}" for lbl, val, st in rows]
@@ -253,20 +259,29 @@ def _open_rtsp(rtsp_url: str) -> cv2.VideoCapture | None:
 
 
 def _open_rtsp_with_retries(
-    endpoints: list[tuple[str, str]], max_tries: int
+    endpoints: list[tuple[str, str]],
+    max_tries: int,
+    cam_name: str = "Camera",
+    stop_event: threading.Event | None = None,
 ) -> tuple[cv2.VideoCapture | None, str | None, int | None]:
-    """Try local/remote endpoints in order for each retry round."""
+    """Try configured RTSP endpoints in order for each retry round."""
     for attempt in range(1, max_tries + 1):
+        if stop_event is not None and stop_event.is_set():
+            return None, None, None
         for index, (label, rtsp_url) in enumerate(endpoints):
             print(
-                f"[camera] Tapo {label} connect attempt "
+                f"[camera:{cam_name}] RTSP {label} connect attempt "
                 f"{attempt}/{max_tries} …"
             )
             cap = _open_rtsp(rtsp_url)
             if cap is not None:
                 return cap, rtsp_url, index
         if attempt < max_tries:
-            time.sleep(config.TAPO_RECONNECT_DELAY_S)
+            if stop_event is not None:
+                if stop_event.wait(config.TAPO_RECONNECT_DELAY_S):
+                    return None, None, None
+            else:
+                time.sleep(config.TAPO_RECONNECT_DELAY_S)
     return None, None, None
 
 
@@ -280,64 +295,109 @@ def _open_local_camera(index: int) -> cv2.VideoCapture | None:
     return cap
 
 
-# ── Main loop ─────────────────────────────────────────────────────────────────
-def run(
+# ── Per-camera worker ─────────────────────────────────────────────────────────
+def _camera_worker(
+    cam_cfg: dict,
     stop_event: threading.Event,
-    settings_requested: threading.Event | None = None,
+    manual_save_event: threading.Event,
+    preview_frames: dict[str, np.ndarray | None],
+    preview_lock: threading.Lock,
 ) -> None:
-    tapo_endpoints = config.get_tapo_endpoints()
-    rtsp_url: str | None = None
-    tapo_endpoint_index: int | None = None
-    using_rtsp = False   # tracks which source is active for reconnect logic
+    cam_id = cam_cfg["id"]
+    cam_name = cam_cfg["name"]
+    window_title = cam_cfg["window_title"]
+    endpoints = cam_cfg["endpoints"]
+    fallback_index = cam_cfg.get("fallback_index")
+    prefix = f"[camera:{cam_id}]"
+
+    cap: cv2.VideoCapture | None = None
+    endpoint_index: int | None = None
+    using_rtsp = False
 
     # ── Initial connection ────────────────────────────────────────────────────
-    if tapo_endpoints:
+    if endpoints:
         print(
-            f"[camera] Connecting to Tapo ({config.TAPO_CONNECTION_MODE} mode; "
-            f"{len(tapo_endpoints)} endpoint(s); {config.TAPO_STREAM} stream) …"
+            f"{prefix} Connecting to {cam_name} "
+            f"({len(endpoints)} endpoint(s)) …"
         )
-        cap, rtsp_url, tapo_endpoint_index = _open_rtsp_with_retries(
-            tapo_endpoints, config.TAPO_MAX_CONNECT_TRIES
+        cap, _, endpoint_index = _open_rtsp_with_retries(
+            endpoints,
+            config.TAPO_MAX_CONNECT_TRIES,
+            cam_name=cam_id,
+            stop_event=stop_event,
         )
         if cap is not None:
             using_rtsp = True
+        elif fallback_index is not None:
+            print(
+                f"{prefix} {cam_name} endpoints unreachable after "
+                f"{config.TAPO_MAX_CONNECT_TRIES} rounds — falling back to local camera "
+                f"(index {fallback_index})."
+            )
         else:
             print(
-                f"[camera] Tapo endpoints unreachable after "
-                f"{config.TAPO_MAX_CONNECT_TRIES} rounds — falling back to local camera "
-                f"(index {config.TAPO_FALLBACK_CAMERA_INDEX})."
+                f"{prefix} {cam_name} unreachable after "
+                f"{config.TAPO_MAX_CONNECT_TRIES} rounds — will keep retrying RTSP …"
             )
-    else:
+            using_rtsp = True
+    elif fallback_index is not None:
         print(
-            "[camera] No Tapo endpoint configured — using local camera "
-            f"(index {config.TAPO_FALLBACK_CAMERA_INDEX})."
+            f"{prefix} No RTSP endpoint configured for {cam_name} — using local camera "
+            f"(index {fallback_index})."
         )
-        cap = None
+    else:
+        print(f"{prefix} No RTSP endpoint configured for {cam_name}. Skipping.")
+        return
 
-    if not using_rtsp:
-        cap = _open_local_camera(config.TAPO_FALLBACK_CAMERA_INDEX)
+    if not using_rtsp and fallback_index is not None:
+        cap = _open_local_camera(fallback_index)
         if cap is None:
             print(
-                f"[camera] Cannot open local camera "
-                f"(index {config.TAPO_FALLBACK_CAMERA_INDEX}). "
-                f"Recording skipped."
+                f"{prefix} Cannot open local camera "
+                f"(index {fallback_index}). Recording skipped."
             )
             return
 
-    # Resolution: RTSP reports its own; local camera honours the set request
-    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    source_label = (f"Tapo RTSP ({tapo_endpoints[tapo_endpoint_index][0]})"
-                    if using_rtsp and tapo_endpoint_index is not None
-                    else f"local camera [{config.TAPO_FALLBACK_CAMERA_INDEX}]")
-    print(f"[camera] {source_label} — {actual_w}×{actual_h} @ {config.VIDEO_FPS} fps")
+    if cap is not None:
+        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        source_label = (
+            f"{cam_name} RTSP ({endpoints[endpoint_index][0]})"
+            if using_rtsp and endpoint_index is not None
+            else f"local camera [{fallback_index}]"
+        )
+        print(f"{prefix} {source_label} — {actual_w}×{actual_h} @ {config.VIDEO_FPS} fps")
 
-    _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp)
+    _record_loop(
+        cap=cap,
+        cam_id=cam_id,
+        cam_name=cam_name,
+        window_title=window_title,
+        stop_event=stop_event,
+        manual_save_event=manual_save_event,
+        endpoints=endpoints,
+        using_rtsp=using_rtsp,
+        fallback_index=fallback_index,
+        preview_frames=preview_frames,
+        preview_lock=preview_lock,
+    )
 
 
-def _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp):
+def _record_loop(
+    cap,
+    cam_id: str,
+    cam_name: str,
+    window_title: str,
+    stop_event: threading.Event,
+    manual_save_event: threading.Event,
+    endpoints: list[tuple[str, str]],
+    using_rtsp: bool,
+    fallback_index: int | None,
+    preview_frames: dict[str, np.ndarray | None],
+    preview_lock: threading.Lock,
+) -> None:
+    prefix = f"[camera:{cam_id}]"
     recording: Recording | None = None
-    print("[camera] Preview keys: M = save video + SQLite, S = settings, Q/Esc = save and quit.")
     try:
         while not stop_event.is_set():
             loop_start = time.monotonic()
@@ -350,21 +410,32 @@ def _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp
                 if cap is not None:
                     cap.release()
                     cap = None
-                print("[camera] Feed lost — retrying …")
+                print(f"{prefix} Feed lost — retrying …")
                 if stop_event.wait(config.TAPO_RECONNECT_DELAY_S):
                     break
                 if using_rtsp:
-                    cap, _, _ = _open_rtsp_with_retries(tapo_endpoints, 1)
-                else:
-                    cap = _open_local_camera(config.TAPO_FALLBACK_CAMERA_INDEX)
+                    cap, _, _ = _open_rtsp_with_retries(
+                        endpoints, 1, cam_name=cam_id, stop_event=stop_event
+                    )
+                elif fallback_index is not None:
+                    cap = _open_local_camera(fallback_index)
                 continue
 
             active = _in_recording_window()
             data = collector.get_live()
             elapsed = recording.elapsed if recording else 0
             raw_frame = frame
-            frame = _draw_overlay(raw_frame, data, elapsed)
+            frame = _draw_overlay(raw_frame, data, elapsed, camera_name=cam_name)
             size = (frame.shape[1], frame.shape[0])
+
+            if manual_save_event.is_set():
+                manual_save_event.clear()
+                if recording:
+                    recording.close("manual")
+                    recording = None
+                    frame = _draw_overlay(raw_frame, data, 0, camera_name=cam_name)
+                else:
+                    print(f"{prefix} Nothing to save — outside the recording schedule.")
 
             if recording:
                 reason = None
@@ -379,11 +450,13 @@ def _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp
                     recording = None
                     # This frame belongs to the new clip, starting at 00:00.
                     # Redraw from original image, not from the existing footer.
-                    frame = _draw_overlay(raw_frame, data, 0)
+                    frame = _draw_overlay(raw_frame, data, 0, camera_name=cam_name)
 
             if active:
                 if recording is None:
-                    recording = Recording(frame.shape[1], frame.shape[0])
+                    recording = Recording(
+                        frame.shape[1], frame.shape[0], camera_id=cam_id
+                    )
                 recording.write(frame, data)
 
             if config.SHOW_PREVIEW:
@@ -394,24 +467,12 @@ def _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp
                 # Controls are preview-only, not burned into the saved MP4.
                 cv2.putText(display, msg, (10, display.shape[0] - 4),
                             _FONT, 0.4, _COLOR["text"], 1, _LINE_TYPE)
-                cv2.imshow("Sensor Feed", display)
-                key = cv2.waitKey(1) & 0xFF
-                if key in (ord("m"), ord("M")):
-                    if recording:
-                        recording.close("manual")
-                        recording = None
-                    else:
-                        print("[camera] Nothing to save — outside the recording schedule.")
-                elif key in (ord("s"), ord("S")) and settings_requested is not None:
-                    settings_requested.set()
-                elif key in (ord("q"), ord("Q"), 27):
-                    stop_event.set()
-                elif cv2.getWindowProperty("Sensor Feed", cv2.WND_PROP_VISIBLE) < 1:
-                    stop_event.set()
+                with preview_lock:
+                    preview_frames[window_title] = display
 
             stop_event.wait(max(0, 1.0 / config.VIDEO_FPS - (time.monotonic() - loop_start)))
     except Exception as exc:
-        print(f"[camera] Recording failed: {exc}")
+        print(f"{prefix} Recording failed: {exc}")
         stop_event.set()
         raise
     finally:
@@ -421,6 +482,80 @@ def _record_loop(cap, stop_event, settings_requested, tapo_endpoints, using_rtsp
         finally:
             if cap is not None:
                 cap.release()
+        print(f"{prefix} Stopped.")
+
+
+# ── Main coordinator (single GUI thread for OpenCV preview windows) ───────────
+def run(
+    stop_event: threading.Event,
+    settings_requested: threading.Event | None = None,
+) -> None:
+    cameras = config.get_camera_configs()
+    if not cameras:
+        print("[camera] No cameras configured.")
+        return
+
+    preview_lock = threading.Lock()
+    preview_frames: dict[str, np.ndarray | None] = {
+        cam["window_title"]: None for cam in cameras
+    }
+    shown_windows: set[str] = set()
+    manual_save_events: list[threading.Event] = []
+    workers: list[threading.Thread] = []
+
+    for cam_cfg in cameras:
+        manual_evt = threading.Event()
+        manual_save_events.append(manual_evt)
+        t = threading.Thread(
+            target=_camera_worker,
+            args=(cam_cfg, stop_event, manual_evt, preview_frames, preview_lock),
+            name=f"camera-{cam_cfg['id']}",
+            daemon=True,
+        )
+        workers.append(t)
+        t.start()
+
+    if config.SHOW_PREVIEW:
+        print(
+            "[camera] Preview keys: M = save video + SQLite (all cameras), "
+            "S = settings, Q/Esc = save and quit."
+        )
+
+    try:
+        while not stop_event.is_set() and any(t.is_alive() for t in workers):
             if config.SHOW_PREVIEW:
-                cv2.destroyAllWindows()
-        print("[camera] Stopped.")
+                with preview_lock:
+                    snapshots = {
+                        title: frame
+                        for title, frame in preview_frames.items()
+                        if frame is not None
+                    }
+
+                for title, frame in snapshots.items():
+                    cv2.imshow(title, frame)
+                    shown_windows.add(title)
+
+                if shown_windows:
+                    key = cv2.waitKey(15) & 0xFF
+                    if key in (ord("m"), ord("M")):
+                        for evt in manual_save_events:
+                            evt.set()
+                    elif key in (ord("s"), ord("S")) and settings_requested is not None:
+                        settings_requested.set()
+                    elif key in (ord("q"), ord("Q"), 27):
+                        stop_event.set()
+                    else:
+                        for title in list(shown_windows):
+                            if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                                stop_event.set()
+                                break
+                else:
+                    stop_event.wait(0.05)
+            else:
+                stop_event.wait(0.2)
+    finally:
+        for t in workers:
+            t.join(timeout=5)
+        if config.SHOW_PREVIEW and shown_windows:
+            cv2.destroyAllWindows()
+        print("[camera] All camera threads stopped.")

@@ -29,28 +29,41 @@ sensor/
 
 ## Setup
 
-### 1 — Camera (TP-Link Tapo C530WS)
+### 1 — Cameras (TP-Link Tapo C530WS + V380 IP Camera)
 
-The system uses the Tapo C530WS as a **wireless IP camera** — it connects to your
-Wi-Fi router, and the mini PC (Windows or Linux) pulls a live RTSP video stream
-from it over the local network. No USB cable is needed.
+The system pulls live RTSP video streams over Wi-Fi / LAN from up to two IP cameras:
+- **Camera 1: TP-Link Tapo C530WS** (`rtsp://<user>:<password>@<ip>:554/stream1` or `/stream2`)
+- **Camera 2: V380 IP Camera** (`rtsp://<user>:<password>@<ip>:554/live/ch00_1` or `/live/ch00_0`)
 
-**Steps:**
+Each camera opens in its own live preview window (`Sensor Feed - Tapo C530WS` and `Sensor Feed - V380`) and records into its own folder under `recordings/tapo/` and `recordings/v380/`.
+
+**Tapo C530WS steps:**
 1. Mount and power the Tapo C530WS; add it to the Tapo app on your phone.
 2. In the Tapo app → select the camera → **Settings (⚙) → Advanced Settings → RTSP**
    - Enable RTSP
    - Set an RTSP **username** and **password** (you choose these)
 3. Find the camera's **local IP address** under **Device Info** in the app,
    or check your router's DHCP client list.
-4. Add those values to your `.env` file (see step 3 — Credentials below):
+
+**V380 camera steps:**
+1. Connect the V380 camera to your Wi-Fi network using the V380 / V380 Pro app and note its local IP address (from device settings or your router's DHCP list).
+2. Enable RTSP on the V380 camera (some V380 models enable RTSP in the app/ONVIF settings; older models require placing a `ceshi.ini` file containing `[CONST_PARAM]` and `rtsp=1` on the camera's microSD card and rebooting).
+3. Add the values for both cameras to your `.env` file (see step 4 — Credentials below):
    ```
-   TAPO_IP=192.168.1.100      ← your camera's IP
-   TAPO_USER=admin            ← RTSP username you set in step 2
-   TAPO_PASSWORD=your-pass    ← RTSP password you set in step 2
+   # Camera 1 — Tapo C530WS
+   TAPO_IP=192.168.1.100      ← Tapo camera IP
+   TAPO_USER=admin            ← Tapo RTSP username
+   TAPO_PASSWORD=your-pass    ← Tapo RTSP password
    TAPO_STREAM=main           ← "main" = 1080p/2K, "sub" = ~360p
+
+   # Camera 2 — V380 (leave V380_IP blank to run with Tapo only)
+   V380_IP=192.168.1.101      ← V380 camera IP
+   V380_USER=admin            ← V380 RTSP username
+   V380_PASSWORD=your-pass    ← V380 RTSP password
+   V380_STREAM=main           ← "main" = live/ch00_1 (HD), "sub" = live/ch00_0 (SD)
+   # Optional: override the full RTSP URL if your V380 model uses a different path/port
+   # V380_RTSP_URL=rtsp://admin:your-pass@192.168.1.101:554/live/ch00_1
    ```
-   The software automatically connects to
-   `rtsp://<user>:<password>@<ip>:554/stream1` (main) or `/stream2` (sub).
 
 > **Tip — headless mini PC:** The preview window is disabled by default
 > on non-Windows systems. Run with a monitor attached, or set `SHOW_PREVIEW`
@@ -159,12 +172,18 @@ With the **Sensor Feed** preview focused:
 - Press **Q** or **Esc** to save the current segment and stop. Closing the
   preview or using Ctrl+C also finalizes the current recording.
 
-Each segment has its own folder under `recordings/`:
+Each camera saves segments in its own subfolder under `recordings/`:
 
 ```text
-recordings/rec_2026-10-10_14-30-00_123456/
-├── video.mp4
-└── sensors.sqlite
+recordings/
+├── tapo/
+│   └── rec_2026-10-10_14-30-00_123456/
+│       ├── video.mp4
+│       └── sensors.sqlite
+└── v380/
+    └── rec_2026-10-10_14-30-00_654321/
+        ├── video.mp4
+        └── sensors.sqlite
 ```
 
 The standalone SQLite file contains:

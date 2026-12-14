@@ -26,8 +26,13 @@ FIELDS = (
 class Recording:
     """Owned only by the camera thread; never touches the Supabase sync DB."""
 
-    def __init__(self, width: int, height: int):
-        self.folder = Path(config.VIDEO_SAVE_PATH) / datetime.now().strftime(
+    def __init__(self, width: int, height: int, camera_id: str | None = None):
+        self.camera_id = camera_id
+        self._log_prefix = f"[camera:{camera_id}]" if camera_id else "[camera]"
+        base_dir = Path(config.VIDEO_SAVE_PATH)
+        if camera_id:
+            base_dir = base_dir / camera_id
+        self.folder = base_dir / datetime.now().strftime(
             "rec_%Y-%m-%d_%H-%M-%S_%f"
         )
         self.folder.mkdir(parents=True, exist_ok=False)
@@ -82,7 +87,7 @@ class Recording:
             if hasattr(self, "db"):
                 self.db.close()
             raise
-        print(f"[camera] Recording video + sensor data → {self.folder}")
+        print(f"{self._log_prefix} Recording video + sensor data → {self.folder}")
 
     @property
     def elapsed(self) -> float:
@@ -121,4 +126,4 @@ class Recording:
             self.db.commit()
         finally:
             self.db.close()
-        print(f"[camera] Saved ({reason}) → {self.folder}")
+        print(f"{self._log_prefix} Saved ({reason}) → {self.folder}")

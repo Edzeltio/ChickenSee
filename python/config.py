@@ -91,14 +91,26 @@ TAPO_LOCAL_PORT: int = int(os.environ.get("TAPO_LOCAL_PORT", "554"))
 TAPO_REMOTE_PORT: int = int(os.environ.get("TAPO_REMOTE_PORT", "554"))
 
 
-def _build_rtsp_url(host: str, port: int) -> str:
+def _build_generic_rtsp_url(
+    host: str, port: int, user: str, password: str, stream_path: str
+) -> str:
     """Build an RTSP URL while safely escaping credentials with special chars."""
     if not host:
         return ""
+    clean_path = stream_path.lstrip("/")
+    if user or password:
+        u = quote(user, safe="")
+        p = quote(password, safe="")
+        auth = f"{u}:{p}@"
+    else:
+        auth = ""
+    return f"rtsp://{auth}{host}:{port}/{clean_path}"
+
+
+def _build_rtsp_url(host: str, port: int) -> str:
+    """Build a Tapo RTSP URL while safely escaping credentials with special chars."""
     stream_path = "stream1" if TAPO_STREAM.lower() == "main" else "stream2"
-    user = quote(TAPO_USER, safe="")
-    password = quote(TAPO_PASSWORD, safe="")
-    return f"rtsp://{user}:{password}@{host}:{port}/{stream_path}"
+    return _build_generic_rtsp_url(host, port, TAPO_USER, TAPO_PASSWORD, stream_path)
 
 
 def get_tapo_endpoints() -> list[tuple[str, str]]:
@@ -125,6 +137,65 @@ def get_tapo_endpoints() -> list[tuple[str, str]]:
             unique.append((label, url))
             seen.add(url)
     return unique
+
+
+# ── V380 IP Camera (second camera via RTSP) ───────────────────────────────────
+# Common V380 RTSP paths:
+#   main (HD): live/ch00_1
+#   sub  (SD): live/ch00_0
+# Set V380_RTSP_URL directly if your V380 model uses a different path/port.
+V380_ENABLED: bool | None = (
+    _env_bool("V380_ENABLED") if "V380_ENABLED" in os.environ else None
+)
+V380_IP: str = os.environ.get("V380_IP", "").strip()
+V380_USER: str = os.environ.get("V380_USER", "admin")
+V380_PASSWORD: str = os.environ.get("V380_PASSWORD", "")
+V380_PORT: int = int(os.environ.get("V380_PORT", "554"))
+V380_STREAM: str = os.environ.get("V380_STREAM", "main").strip().lower()
+V380_RTSP_PATH: str = os.environ.get("V380_RTSP_PATH", "").strip()
+V380_RTSP_URL: str = os.environ.get("V380_RTSP_URL", "").strip()
+
+
+def get_v380_endpoints() -> list[tuple[str, str]]:
+    """Return ordered (label, URL) endpoints for the V380 IP camera."""
+    if V380_ENABLED is False:
+        return []
+    if V380_RTSP_URL:
+        return [("rtsp", V380_RTSP_URL)]
+    if not V380_IP:
+        return []
+    path = V380_RTSP_PATH or (
+        "live/ch00_1" if V380_STREAM == "main" else "live/ch00_0"
+    )
+    url = _build_generic_rtsp_url(
+        V380_IP, V380_PORT, V380_USER, V380_PASSWORD, path
+    )
+    return [("local", url)] if url else []
+
+
+def get_camera_configs() -> list[dict]:
+    """Return active camera definitions for camera.py."""
+    cameras = [
+        {
+            "id": "tapo",
+            "name": "Tapo C530WS",
+            "window_title": "Sensor Feed - Tapo C530WS",
+            "endpoints": get_tapo_endpoints(),
+            "fallback_index": TAPO_FALLBACK_CAMERA_INDEX,
+        }
+    ]
+    v380_endpoints = get_v380_endpoints()
+    if v380_endpoints:
+        cameras.append(
+            {
+                "id": "v380",
+                "name": "V380",
+                "window_title": "Sensor Feed - V380",
+                "endpoints": v380_endpoints,
+                "fallback_index": None,
+            }
+        )
+    return cameras
 
 
 # Backwards-compatible name used by older integrations.
