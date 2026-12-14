@@ -272,7 +272,7 @@ def _draw_multi_node_overlay(
     row_entries: list[tuple[str, str, tuple[int, int, int]]] = []
     for nid, snap in nodes.items():
         stale = bool(snap.get("stale", False))
-        parts = [f"  {nid:<11s}"]
+        parts = [f"  {nid:<13s}"]
         statuses: list[int] = []
         if show_t:
             parts.append(f"T:{_fmt(snap.get('temperature'), 'C', 1):>6s}")

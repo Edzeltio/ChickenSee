@@ -34,11 +34,12 @@ def _get_client():
 
 
 def _has_sensor_data(row: dict) -> bool:
-    """Return True only when at least one sensor produced a reading."""
-    return any(
-        row.get(field) is not None
-        for field in ("temperature", "humidity", "ammonia_ppm", "sound_db")
-    )
+    """Return True only when at least one real sensor produced a reading."""
+    if any(row.get(f) is not None for f in ("temperature", "humidity", "ammonia_ppm")):
+        return True
+    sound_db = row.get("sound_db")
+    sound_raw = row.get("sound_raw")
+    return sound_db is not None and (sound_raw is None or sound_raw > 0)
 
 
 # ── Sync one pass ─────────────────────────────────────────────────────────────

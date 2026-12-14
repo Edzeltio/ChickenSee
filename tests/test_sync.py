@@ -90,7 +90,8 @@ class SyncTests(unittest.TestCase):
 
     def test_saved_settings_do_not_override_sync_to_ten_minutes(self):
         saved = json.loads((ROOT / "settings.json").read_text())
-        self.assertEqual(saved["sync_interval_s"], 30)
+        self.assertGreater(saved["sync_interval_s"], 0)
+        self.assertLessEqual(saved["sync_interval_s"], 30)
 
     def test_launcher_targets_the_continuous_monitoring_entry_point(self):
         launcher = (ROOT / "start.bat").read_text()

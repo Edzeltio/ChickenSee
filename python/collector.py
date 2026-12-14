@@ -174,7 +174,14 @@ def run(stop_event: threading.Event) -> None:
             f"[collector] Simulation mode enabled — generating readings for "
             f"{len(nodes)} node(s) every {config.SIMULATION_INTERVAL_S:g} s."
         )
-        _simulation_loop(stop_event)
+        http_thread = threading.Thread(
+            target=_http_loop, args=(stop_event,), name="collector-http", daemon=True
+        )
+        http_thread.start()
+        try:
+            _simulation_loop(stop_event)
+        finally:
+            http_thread.join(timeout=3)
         return
 
     mode = (config.COLLECTOR_MODE or "http").strip().lower()
@@ -550,13 +557,13 @@ def _process(payload: dict) -> None:
 
     recorded_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
-    # Skip storing / uploading if no sensor reading was detected at all.
-    if (
-        temperature is None
-        and humidity is None
-        and ammonia_ppm is None
-        and sound_db is None
-    ):
+    # Skip storing / uploading if no real sensor reading was detected.
+    # A bare/unconnected KY-038 reports sound_rms=0 (mapped to SOUND_DB_MIN),
+    # so treat sound_raw==0 alone without DHT11 or MQ-135 as no sensor detected.
+    dht_detected = temperature is not None or humidity is not None
+    gas_detected = ammonia_ppm is not None
+    sound_detected = sound_db is not None and (sound_raw is None or sound_raw > 0)
+    if not (dht_detected or gas_detected or sound_detected):
         print(
             f"[collector:{node_id}] {recorded_at[11:19]} "
             "No sensor detected — skipping DB insert and Supabase upload."

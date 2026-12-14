@@ -865,6 +865,10 @@ class SetupUI:
         values = self._read_values()
         if values is None:
             return
+        # Preserve any per-node threshold overrides configured via the web UI.
+        existing = load_settings()
+        if isinstance(existing.get("node_thresholds"), dict) and existing["node_thresholds"]:
+            values["node_thresholds"] = existing["node_thresholds"]
         try:
             save_settings(values)
         except (OSError, TypeError, ValueError) as exc:

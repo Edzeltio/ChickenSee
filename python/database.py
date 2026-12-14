@@ -238,20 +238,21 @@ def insert_reading(
 # ── Read (for sync) ───────────────────────────────────────────────────────────
 def get_unsynced(limit: int = config.SYNC_BATCH_SIZE) -> list[dict]:
     conn = _get_conn()
-    rows = conn.execute(
-        """
-        SELECT id, node_id, recorded_at,
-               temperature, humidity,
-               ammonia_ppm, ammonia_raw,
-               sound_db,    sound_raw,
-               temp_status, hum_status, ammonia_status, sound_status
-        FROM   sensor_logs
-        WHERE  synced = 0
-        ORDER  BY id ASC
-        LIMIT  ?
-        """,
-        (limit,),
-    ).fetchall()
+    with _lock:
+        rows = conn.execute(
+            """
+            SELECT id, node_id, recorded_at,
+                   temperature, humidity,
+                   ammonia_ppm, ammonia_raw,
+                   sound_db,    sound_raw,
+                   temp_status, hum_status, ammonia_status, sound_status
+            FROM   sensor_logs
+            WHERE  synced = 0
+            ORDER  BY id ASC
+            LIMIT  ?
+            """,
+            (limit,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -271,52 +272,55 @@ def mark_synced(ids: list[int]) -> None:
 # ── Stats ─────────────────────────────────────────────────────────────────────
 def get_stats() -> dict:
     conn = _get_conn()
-    row = conn.execute("""
-        SELECT
-            COUNT(*)                                          AS total,
-            SUM(CASE WHEN synced         = 0 THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN temp_status    > 0 THEN 1 ELSE 0 END) AS temp_alerts,
-            SUM(CASE WHEN hum_status     > 0 THEN 1 ELSE 0 END) AS hum_alerts,
-            SUM(CASE WHEN ammonia_status > 0 THEN 1 ELSE 0 END) AS ammonia_alerts,
-            SUM(CASE WHEN sound_status   > 0 THEN 1 ELSE 0 END) AS sound_alerts
-        FROM sensor_logs
-    """).fetchone()
+    with _lock:
+        row = conn.execute("""
+            SELECT
+                COUNT(*)                                          AS total,
+                SUM(CASE WHEN synced         = 0 THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN temp_status    > 0 THEN 1 ELSE 0 END) AS temp_alerts,
+                SUM(CASE WHEN hum_status     > 0 THEN 1 ELSE 0 END) AS hum_alerts,
+                SUM(CASE WHEN ammonia_status > 0 THEN 1 ELSE 0 END) AS ammonia_alerts,
+                SUM(CASE WHEN sound_status   > 0 THEN 1 ELSE 0 END) AS sound_alerts
+            FROM sensor_logs
+        """).fetchone()
     return dict(row)
 
 
 # ── Latest reading (for camera overlay) ──────────────────────────────────────
 def get_latest() -> dict | None:
     conn = _get_conn()
-    row = conn.execute(
-        """
-        SELECT node_id, temperature, humidity,
-               ammonia_ppm, ammonia_raw, sound_db, sound_raw,
-               temp_status, hum_status, ammonia_status, sound_status,
-               recorded_at
-        FROM   sensor_logs
-        ORDER  BY id DESC
-        LIMIT  1
-        """
-    ).fetchone()
+    with _lock:
+        row = conn.execute(
+            """
+            SELECT node_id, temperature, humidity,
+                   ammonia_ppm, ammonia_raw, sound_db, sound_raw,
+                   temp_status, hum_status, ammonia_status, sound_status,
+                   recorded_at
+            FROM   sensor_logs
+            ORDER  BY id DESC
+            LIMIT  1
+            """
+        ).fetchone()
     return dict(row) if row else None
 
 
 def get_latest_by_node() -> dict[str, dict]:
     """Return the most recent reading per node_id."""
     conn = _get_conn()
-    rows = conn.execute(
-        """
-        SELECT s.node_id, s.temperature, s.humidity,
-               s.ammonia_ppm, s.ammonia_raw, s.sound_db, s.sound_raw,
-               s.temp_status, s.hum_status, s.ammonia_status, s.sound_status,
-               s.recorded_at
-        FROM   sensor_logs s
-        INNER JOIN (
-            SELECT node_id, MAX(id) AS max_id
-            FROM   sensor_logs
-            GROUP  BY node_id
-        ) latest ON s.id = latest.max_id
-        ORDER BY s.node_id ASC
-        """
-    ).fetchall()
+    with _lock:
+        rows = conn.execute(
+            """
+            SELECT s.node_id, s.temperature, s.humidity,
+                   s.ammonia_ppm, s.ammonia_raw, s.sound_db, s.sound_raw,
+                   s.temp_status, s.hum_status, s.ammonia_status, s.sound_status,
+                   s.recorded_at
+            FROM   sensor_logs s
+            INNER JOIN (
+                SELECT node_id, MAX(id) AS max_id
+                FROM   sensor_logs
+                GROUP  BY node_id
+            ) latest ON s.id = latest.max_id
+            ORDER BY s.node_id ASC
+            """
+        ).fetchall()
     return {row["node_id"]: dict(row) for row in rows}

@@ -59,8 +59,8 @@ class ESP32CollectorTests(unittest.TestCase):
         thread.start()
         try:
             node_ids = [
-                "Pen1_Up", "Pen1_Middle", "Pen1_Down",
-                "Pen2_Up", "Pen2_Middle", "Pen2_Down",
+                "Pen1_UP_1", "Pen1_Middle_2", "Pen1_Down_3",
+                "Pen2_UP_4", "Pen2_Middle_5", "Pen2_Down_6",
             ]
             for idx, nid in enumerate(node_ids):
                 body = json.dumps({
@@ -104,7 +104,7 @@ class ESP32CollectorTests(unittest.TestCase):
                 first_line = resp.readline().decode("utf-8").strip()
                 self.assertTrue(first_line.startswith("data: "))
                 event_data = json.loads(first_line[6:])
-                self.assertIn("Pen1_Up", event_data["nodes"])
+                self.assertIn("Pen1_UP_1", event_data["nodes"])
 
             unsynced = database.get_unsynced()
             self.assertEqual(len(unsynced), 6)
@@ -182,26 +182,59 @@ class ESP32CollectorTests(unittest.TestCase):
         self.assertIn('SERVER_URL    = "http://192.168.1.50:8080/api/readings";', content)
 
     def test_no_sensor_detected_is_not_uploaded_to_supabase(self):
-        # 1. Collector ignores all-null payloads completely.
+        # 1. Collector ignores all-null payloads AND bare ESP32s with sound_rms=0.
         collector._process({
-            "node_id": "Pen1_Up",
+            "node_id": "Pen1_UP_1",
             "temperature": None,
             "humidity": None,
             "mq135_raw": None,
             "sound_rms": None,
             "warming": 1,
         })
+        collector._process({
+            "node_id": "Pen1_UP_1",
+            "temperature": None,
+            "humidity": None,
+            "mq135_raw": 0,
+            "sound_rms": 0,
+            "warming": 1,
+        })
         self.assertEqual(database.get_unsynced(), [])
 
-        # 2. Even if an empty row already exists in SQLite, sync skips uploading it.
+        # 2. Even if empty or sound_raw=0-only rows exist in SQLite, sync skips them.
         database.insert_reading(
-            None, None, None, None, None, None, 0, 0, 0, 0, node_id="Pen1_Up"
+            None, None, None, None, None, None, 0, 0, 0, 0, node_id="Pen1_UP_1"
+        )
+        database.insert_reading(
+            None, None, None, 0, 40.0, 0, 0, 0, 0, 0, node_id="Pen1_UP_1"
         )
         fake_client = Mock()
         with patch.object(sync, "_client", fake_client):
             self.assertEqual(sync._sync_once(), 0)
         fake_client.table.assert_not_called()
         self.assertEqual(database.get_unsynced(), [])
+
+    def test_simulate_mode_starts_http_dashboard_server(self):
+        stop_event = threading.Event()
+        http_started = threading.Event()
+
+        def fake_http_loop(evt):
+            http_started.set()
+            evt.wait(2)
+
+        def fake_sim_loop(evt):
+            http_started.wait(timeout=2)
+            evt.set()
+
+        with (
+            patch.object(config, "SIMULATE", True),
+            patch.object(collector, "_seed_from_db"),
+            patch.object(collector, "_http_loop", side_effect=fake_http_loop),
+            patch.object(collector, "_simulation_loop", side_effect=fake_sim_loop),
+        ):
+            collector.run(stop_event)
+
+        self.assertTrue(http_started.is_set())
 
     def test_settings_api_get_and_post_validates_and_saves(self):
         import setup_ui
@@ -264,6 +297,17 @@ class ESP32CollectorTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_mq135_raw_to_ppm_rs_r0_conversion(self):
+        self.assertIsNone(config.adc_to_ppm(None))
+        self.assertEqual(config.adc_to_ppm(0), 0.0)
+        clean_air = config.adc_to_ppm(153)
+        moderate = config.adc_to_ppm(250)
+        high = config.adc_to_ppm(350)
+        self.assertLess(clean_air, 6.0)
+        self.assertGreater(moderate, clean_air)
+        self.assertGreater(high, moderate)
+        self.assertEqual(config.adc_to_ppm(1023), round(config.MQ137_MAX_PPM, 2))
 
 
 if __name__ == "__main__":

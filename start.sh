@@ -17,7 +17,7 @@ if ! command -v python3 &>/dev/null; then
 fi
 
 # ── Install dependencies if missing ────────────────────────────────────────
-if ! python3 -c "import serial, dotenv" &>/dev/null; then
+if ! python3 -c "import cv2, dotenv, supabase" &>/dev/null; then
     echo "[setup] Installing Python dependencies..."
     python3 -m pip install -r requirements.txt
 fi
@@ -31,8 +31,9 @@ if [ ! -f .env ]; then
     echo
 fi
 
-# ── Grant serial port permission (once; not needed in simulation mode) ───────
-if [[ " $* " != *" --simulate "* ]] && getent group dialout >/dev/null 2>&1 && ! groups "$USER" | grep -q dialout; then
+# ── Grant serial port permission (only when using legacy USB serial mode) ───
+COLLECTOR_MODE_VAL=$(grep -E '^COLLECTOR_MODE=' .env 2>/dev/null | tail -n1 | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+if [[ "$COLLECTOR_MODE_VAL" == "serial" || "$COLLECTOR_MODE_VAL" == "both" ]] && [[ " $* " != *" --simulate "* ]] && getent group dialout >/dev/null 2>&1 && ! groups "$USER" | grep -q dialout; then
     echo "[setup] Adding $USER to dialout group (required for serial port)..."
     sudo usermod -a -G dialout "$USER"
     echo "        Log out and back in, then re-run this script."

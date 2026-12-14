@@ -580,6 +580,15 @@
       2: { cls: "crit", label: "CRIT" },
     };
 
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
     function fmt(val, unit, decimals) {
       if (val === null || val === undefined) return "N/A";
       const num = Number(val);
@@ -633,16 +642,17 @@
         if (worst === 2) cardCls += " status-crit";
       }
 
+      const safeId = escapeHtml(nodeId);
       return `
         <div class="${cardCls}">
           <div class="card-top">
-            <div class="node-name">${nodeId}</div>
+            <div class="node-name">${safeId}</div>
             <div class="card-actions">
               <span class="badge ${badgeCls}">
                 <span class="dot ${offline ? "" : "online"}"></span>
                 ${badgeText}
               </span>
-              <button class="icon-btn" type="button" title="Configure ${nodeId} thresholds" onclick="openSettings('${nodeId}')">&#9881;</button>
+              <button class="icon-btn node-settings-btn" type="button" title="Configure ${safeId} thresholds" data-node="${safeId}">&#9881;</button>
             </div>
           </div>
           <div class="metrics">
@@ -652,8 +662,8 @@
             ${metricTile("Sound",       fmt(snap.sound_db,    " dB",  1), snap.sound_status,   snap.sound_db !== null)}
           </div>
           <div class="card-footer">
-            <span>${fmtLastSeen(snap.recorded_at)}</span>
-            <span>${snap.recorded_at ? snap.recorded_at.slice(11, 19) + " UTC" : ""}</span>
+            <span>${escapeHtml(fmtLastSeen(snap.recorded_at))}</span>
+            <span>${snap.recorded_at ? escapeHtml(snap.recorded_at.slice(11, 19)) + " UTC" : ""}</span>
           </div>
         </div>
       `;
@@ -700,8 +710,8 @@
       document.getElementById("sections").innerHTML = groups.map(g => `
         <section>
           <div class="section-header">
-            <div class="section-title">${g.title}</div>
-            <div class="section-sub">${g.sub}</div>
+            <div class="section-title">${escapeHtml(g.title)}</div>
+            <div class="section-sub">${escapeHtml(g.sub)}</div>
           </div>
           <div class="grid">
             ${g.items.map(([id, snap]) => renderCard(id, snap)).join("")}
@@ -709,6 +719,13 @@
         </section>
       `).join("");
     }
+
+    document.getElementById("sections").addEventListener("click", (e) => {
+      const btn = e.target.closest(".node-settings-btn");
+      if (btn && btn.dataset.node) {
+        openSettings(btn.dataset.node);
+      }
+    });
 
     function updateClock() {
       document.getElementById("clock").textContent = new Date().toLocaleTimeString();
@@ -815,10 +832,11 @@
       const allTabs = ["global", ...availableNodes];
       tabsEl.innerHTML = allTabs.map(tab => {
         const isGlobal = tab === "global";
-        const label = isGlobal ? "Global" : tab;
+        const label = escapeHtml(isGlobal ? "Global" : tab);
+        const safeTab = escapeHtml(tab);
         const activeCls = tab === activeTab ? "active" : "";
         const customCls = !isGlobal && nt[tab] ? "custom" : "";
-        return `<button type="button" class="tab-btn ${activeCls} ${customCls}" data-tab="${tab}">${label}</button>`;
+        return `<button type="button" class="tab-btn ${activeCls} ${customCls}" data-tab="${safeTab}">${label}</button>`;
       }).join("");
 
       tabsEl.querySelectorAll(".tab-btn").forEach(btn => {
@@ -903,6 +921,17 @@
 
     document.getElementById("settingsForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const activeNumIds = activeTab === "global"
+        ? [...FLOAT_FIELDS, "rec_start_h", "rec_start_m", "rec_end_h", "rec_end_m"]
+        : [...FLOAT_FIELDS];
+      for (const id of activeNumIds) {
+        const el = document.getElementById(id);
+        if (!el || el.value.trim() === "" || Number.isNaN(Number(el.value))) {
+          showSettingsMsg("Please fill in all numeric fields with valid numbers before saving.", "err");
+          if (el) el.focus();
+          return;
+        }
+      }
       captureActiveTabToDraft();
 
       try {

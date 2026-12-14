@@ -44,7 +44,11 @@ if _args.simulate:
 # ── 2. Load saved settings ────────────────────────────────────────────────────
 import setup_ui   # noqa: E402
 settings = setup_ui.load_settings()
-print("[main] Using saved settings — starting system …")
+print(
+    "[main] Using settings.json "
+    f"(sync={settings.get('sync_interval_s')}s, "
+    f"segment={settings.get('segment_seconds')}s; overrides .env defaults) …"
+)
 
 # ── 3. Apply settings to config + camera ─────────────────────────────────────
 import config    # noqa: E402
@@ -95,9 +99,8 @@ def main() -> None:
             print("[main] Opening settings (recording continues) …")
             updated = setup_ui.show(exit_on_close=False)
             if updated is not None:
-                config.apply_settings(updated)
-                camera.apply_settings(updated)
-                sync.apply_settings(updated)
+                _apply_all_settings(updated)
+                collector._reevaluate_live_statuses()
                 print("[main] Settings applied while recording continues.")
 
     print("[main] Waiting for threads to finish …")

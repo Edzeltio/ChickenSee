@@ -16,7 +16,7 @@
 #include <HTTPClient.h>
 #include <DHT.h>
 
-static const char* NODE_ID       = "Pen1_Down";
+static const char* NODE_ID       = "Pen1_Down_3";
 #if __has_include("esp32_secrets.h")
 #include "esp32_secrets.h"
 #else
@@ -35,6 +35,9 @@ static const char* SERVER_URL    = "http://192.168.1.50:8080/api/readings";
 #define HTTP_TIMEOUT_MS      3000
 #define MQ135_SAMPLES        16
 #define SOUND_SAMPLES        800
+// KY-038 has no audio pre-amp (unlike LM386), so its AC swing is small.
+// Increase SOUND_GAIN if claps barely move the dB; decrease if quiet rooms read too high.
+#define SOUND_GAIN           12.0
 
 DHT dht(DHT_PIN, DHT_TYPE);
 
@@ -98,20 +101,22 @@ uint16_t readMQ135Raw() {
   return avg12 >> 2;
 }
 
+// Measure AC RMS in full 12-bit ADC resolution (0..4095) and scale for KY-038.
 uint16_t readSoundRmsRaw() {
   double sum = 0.0;
   double sumSq = 0.0;
   for (int i = 0; i < SOUND_SAMPLES; i++) {
-    double s = (double)(analogRead(SOUND_PIN) >> 2);
+    double s = (double)analogRead(SOUND_PIN);
     sum += s;
     sumSq += s * s;
   }
   double midpoint = sum / SOUND_SAMPLES;
   double variance = (sumSq / SOUND_SAMPLES) - (midpoint * midpoint);
   if (variance < 0.0) variance = 0.0;
-  double fullScaleRms = sqrt(variance) * 2.0;
-  if (fullScaleRms > 1023.0) fullScaleRms = 1023.0;
-  return (uint16_t)(fullScaleRms + 0.5);
+  double rms12 = sqrt(variance);
+  double scaled = rms12 * SOUND_GAIN;
+  if (scaled > 1023.0) scaled = 1023.0;
+  return (uint16_t)(scaled + 0.5);
 }
 
 void sendReading(float temperature, float humidity, uint16_t ammoniaRaw,

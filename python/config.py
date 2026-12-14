@@ -42,7 +42,7 @@ def _parse_csv(value: str) -> list[str]:
 ESP32_NODE_IDS: list[str] = _parse_csv(
     os.environ.get(
         "ESP32_NODES",
-        "Pen1_Up,Pen1_Middle,Pen1_Down,Pen2_Up,Pen2_Middle,Pen2_Down",
+        "Pen1_UP_1,Pen1_Middle_2,Pen1_Down_3,Pen2_UP_4,Pen2_Middle_5,Pen2_Down_6",
     )
 )
 
@@ -275,12 +275,16 @@ VIDEO_FOURCC: str = "mp4v"
 VIDEO_EXT:    str = ".mp4"
 
 # ── Sensor Conversion ─────────────────────────────────────────────────────────
-# [CONFIG] MQ-135 / MQ-137 full-scale PPM at ADC = 1023.
-#   formula: ppm = (raw / 1023) * MQ137_MAX_PPM
-#   100 ppm gives good resolution in the 0–25 ppm warning range.
-#   Calibrate against a reference gas for accurate absolute values.
+# [CONFIG] MQ-135 Ammonia (NH3) conversion using the datasheet Rs/R0 curve:
+#   Rs  = MQ135_RL_KOHM * ((1023 / raw) - 1)
+#   ppm = MQ135_NH3_A * (Rs / MQ135_R0_KOHM) ** MQ135_NH3_B
+# Calibrate MQ135_R0_KOHM in clean air: R0 = Rs_clean_air / 3.6
+MQ135_RL_KOHM: float = float(os.environ.get("MQ135_RL_KOHM", "10.0"))
+MQ135_R0_KOHM: float = float(os.environ.get("MQ135_R0_KOHM", "15.8"))
+MQ135_NH3_A:   float = float(os.environ.get("MQ135_NH3_A", "102.2"))
+MQ135_NH3_B:   float = float(os.environ.get("MQ135_NH3_B", "-2.473"))
 MQ137_MAX_PPM: float = float(
-    os.environ.get("MQ135_MAX_PPM", os.environ.get("MQ137_MAX_PPM", "100.0"))
+    os.environ.get("MQ135_MAX_PPM", os.environ.get("MQ137_MAX_PPM", "300.0"))
 )
 
 # [CONFIG] KY-038 / LM386 ADC 0–1023 mapped to this dB range.
@@ -329,15 +333,25 @@ STATUS_LABEL = {
 }
 
 # ── ADC conversion helpers ────────────────────────────────────────────────────
-_MQ137_SCALE = MQ137_MAX_PPM / 1023.0
 _SOUND_RANGE = SOUND_DB_MAX - SOUND_DB_MIN
 
 
 def adc_to_ppm(raw) -> float | None:
-    """Convert MQ-137 raw ADC (0–1023) to PPM."""
+    """Convert MQ-135 raw ADC (0–1023) to Ammonia (NH3) PPM via Rs/R0 curve."""
     if raw is None:
         return None
-    return round(raw * _MQ137_SCALE, 2)
+    raw_val = float(raw)
+    if raw_val <= 0.0:
+        return 0.0
+    if raw_val >= 1023.0:
+        return round(MQ137_MAX_PPM, 2)
+    rs_kohm = MQ135_RL_KOHM * ((1023.0 / raw_val) - 1.0)
+    if rs_kohm <= 0.0 or MQ135_R0_KOHM <= 0.0:
+        return round(MQ137_MAX_PPM, 2)
+    ratio = rs_kohm / MQ135_R0_KOHM
+    ppm = MQ135_NH3_A * (ratio ** MQ135_NH3_B)
+    ppm = max(0.0, min(MQ137_MAX_PPM, ppm))
+    return round(ppm, 2)
 
 
 def adc_to_db(raw) -> float | None:
