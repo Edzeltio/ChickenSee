@@ -124,12 +124,17 @@ def _draw_overlay(
     data: dict,
     elapsed: float = 0,
     camera_name: str | None = None,
+    nodes: dict[str, dict] | None = None,
 ) -> np.ndarray:
     """Append a sensor strip below the image; never draw over camera pixels."""
 
     # Nothing to do if the whole overlay is disabled
     if not _overlay.get("overlay_enabled", True):
         return frame
+
+    # Multi-node compact table when multiple ESP32 nodes are configured/active
+    if nodes and len(nodes) > 1:
+        return _draw_multi_node_overlay(frame, nodes, elapsed, camera_name)
 
     now      = datetime.now()
     recorded = (data.get("recorded_at") or "—")[:19].replace("T", " ")
@@ -239,6 +244,113 @@ def _draw_overlay(
     cy += lh
     cv2.putText(frame, time_text, (bx + padding, cy),
                 _FONT, font_scale_time, _COLOR["separator"], thickness, _LINE_TYPE)
+
+    return frame
+
+
+def _draw_multi_node_overlay(
+    frame: np.ndarray,
+    nodes: dict[str, dict],
+    elapsed: float = 0,
+    camera_name: str | None = None,
+) -> np.ndarray:
+    """Render all ESP32 nodes in a compact color-coded table below the camera image."""
+    now = datetime.now()
+    online_count = sum(1 for snap in nodes.values() if not snap.get("stale", True))
+    cam_prefix = f"{camera_name} | " if camera_name else ""
+    hdr_text = (
+        f"  {cam_prefix}Video {video_time(elapsed)} | "
+        f"{now.strftime('%Y-%m-%d %H:%M:%S')} | "
+        f"ESP32 Online: {online_count}/{len(nodes)}"
+    )
+
+    show_t = _overlay.get("show_temp", True)
+    show_h = _overlay.get("show_humidity", True)
+    show_a = _overlay.get("show_ammonia", True)
+    show_s = _overlay.get("show_sound", True)
+
+    row_entries: list[tuple[str, str, tuple[int, int, int]]] = []
+    for nid, snap in nodes.items():
+        stale = bool(snap.get("stale", False))
+        parts = [f"  {nid:<11s}"]
+        statuses: list[int] = []
+        if show_t:
+            parts.append(f"T:{_fmt(snap.get('temperature'), 'C', 1):>6s}")
+            statuses.append(int(snap.get("temp_status", 0) or 0))
+        if show_h:
+            parts.append(f"H:{_fmt(snap.get('humidity'), '%', 0):>4s}")
+            statuses.append(int(snap.get("hum_status", 0) or 0))
+        if show_a:
+            parts.append(f"NH3:{_fmt(snap.get('ammonia_ppm'), 'ppm', 1):>8s}")
+            statuses.append(int(snap.get("ammonia_status", 0) or 0))
+        if show_s:
+            parts.append(f"S:{_fmt(snap.get('sound_db'), 'dB', 1):>7s}")
+            statuses.append(int(snap.get("sound_status", 0) or 0))
+
+        body = " | ".join(parts)
+        if stale:
+            badge = "  OFFLINE"
+            badge_color = _COLOR["separator"]
+        else:
+            worst = max(statuses) if statuses else config.STATUS_NORMAL
+            badge = f"  {config.STATUS_LABEL[worst]}"
+            badge_color = _STATUS_COLOR[worst]
+        row_entries.append((body, badge, badge_color))
+
+    font_scale_hdr = 0.52
+    font_scale_row = 0.46
+    thickness = 1
+    padding = 8
+    line_gap = 5
+
+    all_texts = [hdr_text] + [b + st for b, st, _ in row_entries]
+    all_scales = [font_scale_hdr] + [font_scale_row] * len(row_entries)
+    max_text_width = max(
+        cv2.getTextSize(t, _FONT, s, thickness)[0][0]
+        for t, s in zip(all_texts, all_scales)
+    )
+    fit = min(1.0, max(1, frame.shape[1] - padding * 2 - 24) / max(1, max_text_width))
+    font_scale_hdr *= fit
+    font_scale_row *= fit
+    all_scales = [font_scale_hdr] + [font_scale_row] * len(row_entries)
+    sizes = [cv2.getTextSize(t, _FONT, s, thickness)[0] for t, s in zip(all_texts, all_scales)]
+
+    box_w = max(w for w, _ in sizes) + padding * 2
+    box_h = padding * 2 + sum(h for _, h in sizes) + line_gap * len(all_texts) + 6
+
+    image_h, w_f = frame.shape[:2]
+    footer_h = box_h + 24
+    footer_h += (image_h + footer_h) % 2
+    frame = np.concatenate((frame, np.zeros((footer_h, w_f, 3), dtype=frame.dtype)))
+    h_f = frame.shape[0]
+    margin = 12
+    pos = _overlay.get("overlay_position", config.OVERLAY_POSITION)
+    bx = w_f - box_w - margin if pos.endswith("right") else margin
+    by = image_h + margin
+    bx = max(0, min(bx, w_f - box_w))
+    by = max(0, min(by, h_f - box_h))
+
+    cy = by + padding
+    (_, lh), _ = cv2.getTextSize(hdr_text, _FONT, font_scale_hdr, thickness)
+    cy += lh
+    cv2.putText(frame, hdr_text, (bx + padding, cy),
+                _FONT, font_scale_hdr, _COLOR["text"], thickness, _LINE_TYPE)
+    cy += line_gap
+
+    cv2.line(frame, (bx + padding, cy), (bx + box_w - padding, cy),
+             _COLOR["separator"], 1, _LINE_TYPE)
+    cy += line_gap + 2
+
+    for body, badge, badge_color in row_entries:
+        (_, lh), _ = cv2.getTextSize(body + badge, _FONT, font_scale_row, thickness)
+        cy += lh
+        text_color = _COLOR["separator"] if "OFFLINE" in badge else _COLOR["text"]
+        cv2.putText(frame, body, (bx + padding, cy),
+                    _FONT, font_scale_row, text_color, thickness, _LINE_TYPE)
+        tw = cv2.getTextSize(body, _FONT, font_scale_row, thickness)[0][0]
+        cv2.putText(frame, badge, (bx + padding + tw, cy),
+                    _FONT, font_scale_row, badge_color, thickness, _LINE_TYPE)
+        cy += line_gap
 
     return frame
 
@@ -380,6 +492,7 @@ def _camera_worker(
         fallback_index=fallback_index,
         preview_frames=preview_frames,
         preview_lock=preview_lock,
+        hud_nodes=cam_cfg.get("hud_nodes") or None,
     )
 
 
@@ -395,6 +508,7 @@ def _record_loop(
     fallback_index: int | None,
     preview_frames: dict[str, np.ndarray | None],
     preview_lock: threading.Lock,
+    hud_nodes: list[str] | None = None,
 ) -> None:
     prefix = f"[camera:{cam_id}]"
     recording: Recording | None = None
@@ -423,9 +537,12 @@ def _record_loop(
 
             active = _in_recording_window()
             data = collector.get_live()
+            nodes = collector.get_all_live(hud_nodes)
             elapsed = recording.elapsed if recording else 0
             raw_frame = frame
-            frame = _draw_overlay(raw_frame, data, elapsed, camera_name=cam_name)
+            frame = _draw_overlay(
+                raw_frame, data, elapsed, camera_name=cam_name, nodes=nodes
+            )
             size = (frame.shape[1], frame.shape[0])
 
             if manual_save_event.is_set():
@@ -433,7 +550,9 @@ def _record_loop(
                 if recording:
                     recording.close("manual")
                     recording = None
-                    frame = _draw_overlay(raw_frame, data, 0, camera_name=cam_name)
+                    frame = _draw_overlay(
+                        raw_frame, data, 0, camera_name=cam_name, nodes=nodes
+                    )
                 else:
                     print(f"{prefix} Nothing to save — outside the recording schedule.")
 
@@ -450,14 +569,16 @@ def _record_loop(
                     recording = None
                     # This frame belongs to the new clip, starting at 00:00.
                     # Redraw from original image, not from the existing footer.
-                    frame = _draw_overlay(raw_frame, data, 0, camera_name=cam_name)
+                    frame = _draw_overlay(
+                        raw_frame, data, 0, camera_name=cam_name, nodes=nodes
+                    )
 
             if active:
                 if recording is None:
                     recording = Recording(
                         frame.shape[1], frame.shape[0], camera_id=cam_id
                     )
-                recording.write(frame, data)
+                recording.write(frame, data, nodes=nodes)
 
             if config.SHOW_PREVIEW:
                 display = frame.copy()

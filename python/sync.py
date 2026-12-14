@@ -33,6 +33,14 @@ def _get_client():
     return _client
 
 
+def _has_sensor_data(row: dict) -> bool:
+    """Return True only when at least one sensor produced a reading."""
+    return any(
+        row.get(field) is not None
+        for field in ("temperature", "humidity", "ammonia_ppm", "sound_db")
+    )
+
+
 # ── Sync one pass ─────────────────────────────────────────────────────────────
 def _sync_once() -> int:
     """Drain all pending rows. Returns total rows synced this pass."""
@@ -46,20 +54,34 @@ def _sync_once() -> int:
         if not rows:
             break
 
-        ids = [r["id"] for r in rows]
+        valid_rows = [r for r in rows if _has_sensor_data(r)]
+        empty_ids = [r["id"] for r in rows if not _has_sensor_data(r)]
+
+        if empty_ids:
+            database.mark_synced(empty_ids)
+            print(
+                f"[sync] Skipped {len(empty_ids)} row(s) with no sensor detected "
+                "(not uploaded to Supabase)."
+            )
+
+        if not valid_rows:
+            continue
+
+        ids = [r["id"] for r in valid_rows]
 
         # Upload the required telemetry fields only. Local raw ADC values and
         # alert bookkeeping remain local implementation details.
         payload = [
             {
                 "id": r["id"],
+                "node_id": r.get("node_id", "default"),
                 "recorded_at": r["recorded_at"],
                 "temperature": r["temperature"],
                 "humidity": r["humidity"],
                 "ammonia_ppm": r["ammonia_ppm"],
                 "sound_db": r["sound_db"],
             }
-            for r in rows
+            for r in valid_rows
         ]
 
         try:

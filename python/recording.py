@@ -64,6 +64,20 @@ class Recording:
                     temp_status INTEGER, hum_status INTEGER,
                     ammonia_status INTEGER, sound_status INTEGER
                 );
+                CREATE TABLE node_readings (
+                    frame_index INTEGER NOT NULL,
+                    node_id TEXT NOT NULL,
+                    elapsed_seconds REAL NOT NULL,
+                    video_time TEXT NOT NULL,
+                    captured_at TEXT NOT NULL,
+                    recorded_at TEXT,
+                    temperature REAL, humidity REAL,
+                    ammonia_ppm REAL, ammonia_raw INTEGER,
+                    sound_db REAL, sound_raw INTEGER,
+                    temp_status INTEGER, hum_status INTEGER,
+                    ammonia_status INTEGER, sound_status INTEGER,
+                    PRIMARY KEY (frame_index, node_id)
+                );
                 CREATE TABLE recording (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     video_file TEXT NOT NULL,
@@ -94,18 +108,28 @@ class Recording:
         # This follows the encoded MP4 timeline, not a possibly delayed camera.
         return self.frames / self.fps
 
-    def write(self, frame, data: dict) -> None:
+    def write(self, frame, data: dict, nodes: dict[str, dict] | None = None) -> None:
         if self.closed:
             raise RuntimeError("Cannot write to a saved recording")
         if (frame.shape[1], frame.shape[0]) != self.size:
             raise ValueError("Recording frame dimensions changed")
         self.writer.write(frame)
+        captured_at = datetime.now(timezone.utc).isoformat()
+        v_time = video_time(self.elapsed)
         self.db.execute(
             "INSERT INTO sensor_logs VALUES (" + ",".join(["?"] * 15) + ")",
-            (self.frames, self.elapsed, video_time(self.elapsed),
-             datetime.now(timezone.utc).isoformat(),
+            (self.frames, self.elapsed, v_time, captured_at,
              *(data.get(key) for key in FIELDS)),
         )
+        if nodes:
+            self.db.executemany(
+                "INSERT INTO node_readings VALUES (" + ",".join(["?"] * 16) + ")",
+                [
+                    (self.frames, nid, self.elapsed, v_time, captured_at,
+                     *(snap.get(key) for key in FIELDS))
+                    for nid, snap in nodes.items()
+                ],
+            )
         self.frames += 1
         # Bound pending transactions to roughly one second of video.
         if self.frames % max(1, int(self.fps)) == 0:

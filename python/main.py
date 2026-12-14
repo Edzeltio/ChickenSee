@@ -53,9 +53,14 @@ import collector # noqa: E402
 import sync      # noqa: E402
 import camera    # noqa: E402
 
-config.apply_settings(settings)
-camera.apply_settings(settings)
-sync.apply_settings(settings)
+def _apply_all_settings(updated: dict) -> None:
+    config.apply_settings(updated)
+    camera.apply_settings(updated)
+    sync.apply_settings(updated)
+
+
+_apply_all_settings(settings)
+collector.set_settings_callback(_apply_all_settings)
 
 
 def main() -> None:

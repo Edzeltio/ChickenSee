@@ -79,14 +79,29 @@ Each camera opens in its own live preview window (`Sensor Feed - Tapo C530WS` an
 sudo apt install -y python3 python3-pip
 ```
 
-### 3 — Arduino IDE
-1. Download from https://www.arduino.cc/en/software
-2. Open Arduino IDE → **Tools → Manage Libraries**, install:
-   - `DHT sensor library` by Adafruit
-   - `Adafruit Unified Sensor`
-3. Open `arduino/sensor_reader.ino`, select **Tools → Board → Arduino Uno**
-4. Select **Tools → Port** → your Arduino COM port
-5. Click **Upload**
+### 3 — Wireless ESP32 DevKit Nodes (2 Pens × 3 ESP32s)
+
+Flash the individual sketches under `esp32/` to each of your 6 Generic ESP32 DevKit boards using Arduino IDE:
+- Pen 1: `esp32/Pen1_Up/Pen1_Up.ino`, `esp32/Pen1_Middle/Pen1_Middle.ino`, `esp32/Pen1_Down/Pen1_Down.ino`
+- Pen 2: `esp32/Pen2_Up/Pen2_Up.ino`, `esp32/Pen2_Middle/Pen2_Middle.ino`, `esp32/Pen2_Down/Pen2_Down.ino`
+
+1. In Arduino IDE → **Boards Manager**, install **esp32** by Espressif Systems, then select **Board → ESP32 Dev Module**.
+2. In **Tools → Manage Libraries**, install `DHT sensor library` by Adafruit and `Adafruit Unified Sensor`.
+3. Open each board's `.ino` sketch (each already has its `NODE_ID` pre-set) and set:
+   - `WIFI_SSID` / `WIFI_PASSWORD` (2.4 GHz Wi-Fi)
+   - `SERVER_URL`: `http://<OPTIPLEX_STATIC_IP>:8080/api/readings`
+4. **OptiPlex firewall (Windows, run once as Administrator)**:
+   ```powershell
+   New-NetFirewallRule -DisplayName "ChickenSee ESP32 HTTP" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+   ```
+5. Verify all 6 boards are reporting by opening `http://<OPTIPLEX_IP>:8080/api/health` in a browser.
+
+> **Wiring (ESP32 DevKit — ADC1 pins only):**
+> - **DHT11** DATA → `GPIO 4` (power from `3V3`; 3-pin breakout has built-in pull-up, bare 4-pin needs 10 kΩ pull-up to `3V3`)
+> - **MQ-135** AOUT → `GPIO 34` (power from `5V`; use a 10 kΩ / 20 kΩ voltage divider on AOUT so voltage stays ≤ 3.3 V)
+> - **KY-038** `AO` → `GPIO 35` (power `+` from `3V3`, `G` to `GND`; use analog `AO`, not `DO`, and tune the blue potentiometer to mid-scale)
+>
+> Open `http://localhost:8080/` on the OptiPlex to view real-time readings from all 6 ESP32 nodes and edit thresholds, schedules, sync intervals, and HUD settings via the **Settings** button.
 
 ### 4 — Credentials
 ```bash
@@ -104,6 +119,7 @@ Fill in `SUPABASE_URL`, `SUPABASE_KEY`, `TAPO_IP`, `TAPO_USER`, and `TAPO_PASSWO
 ```sql
 CREATE TABLE IF NOT EXISTS sensor_logs (
   id              BIGINT       PRIMARY KEY,
+  node_id         TEXT         NOT NULL DEFAULT 'default',
   recorded_at     TIMESTAMPTZ  NOT NULL,
 
   -- DHT22

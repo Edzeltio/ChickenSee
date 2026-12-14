@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChickenSee — Live Sensor Monitor</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162033;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.16);
+      --crit: #ef4444;
+      --crit-bg: rgba(239, 68, 68, 0.18);
+      --off: #64748b;
+      --off-bg: rgba(100, 116, 139, 0.18);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 20px;
+      margin-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      color: var(--muted);
+      font-size: 0.875rem;
+      margin-top: 2px;
+    }
+
+    .summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--off);
+    }
+
+    .dot.online {
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+
+    .dot.error {
+      background: var(--crit);
+    }
+
+    section {
+      margin-bottom: 28px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .section-title {
+      font-size: 1rem;
+      font-weight: 600;
+      color: #cbd5e1;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .section-sub {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      transition: border-color 0.2s ease, opacity 0.2s ease;
+    }
+
+    .card.offline {
+      opacity: 0.65;
+    }
+
+    .card.status-warn {
+      border-color: rgba(245, 158, 11, 0.55);
+    }
+
+    .card.status-crit {
+      border-color: rgba(239, 68, 68, 0.7);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .node-name {
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .badge.ok   { background: var(--ok-bg);   color: var(--ok); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); }
+    .badge.crit { background: var(--crit-bg); color: var(--crit); }
+    .badge.off  { background: var(--off-bg);  color: var(--muted); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    .metric {
+      background: var(--surface-alt);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+      border-radius: 10px;
+      padding: 11px 12px;
+    }
+
+    .metric-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+
+    .metric-value {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .metric-tag {
+      font-size: 0.66rem;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .metric-tag.ok   { background: var(--ok-bg);   color: var(--ok); }
+    .metric-tag.warn { background: var(--warn-bg); color: var(--warn); }
+    .metric-tag.crit { background: var(--crit-bg); color: var(--crit); }
+
+    .card-footer {
+      margin-top: 12px;
+      font-size: 0.76rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .error-banner {
+      display: none;
+      background: var(--crit-bg);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+      padding: 12px 16px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      font-size: 0.88rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn:hover { background: #293548; border-color: #475569; }
+    .btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .btn.primary:hover { background: #1d4ed8; }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.75);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      width: 100%;
+      max-width: 680px;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 24px;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .modal-header h2 { font-size: 1.15rem; font-weight: 700; }
+
+    .settings-group {
+      margin-bottom: 20px;
+    }
+
+    .settings-group h3 {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      font-size: 0.78rem;
+      color: #cbd5e1;
+    }
+
+    .field input[type="number"],
+    .field select {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 8px 10px;
+      font-size: 0.88rem;
+    }
+
+    .check-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 6px;
+    }
+
+    .check-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.84rem;
+      color: #e2e8f0;
+      cursor: pointer;
+    }
+
+    .check-item input { accent-color: #3b82f6; width: 15px; height: 15px; }
+
+    .time-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .time-row input { width: 68px; }
+
+    .modal-msg {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      margin-bottom: 14px;
+    }
+
+    .modal-msg.err { display: block; background: var(--crit-bg); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.5); }
+    .modal-msg.ok  { display: block; background: var(--ok-bg);   color: #bbf7d0; border: 1px solid rgba(34, 197, 94, 0.45); }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .card-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 0.9rem;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .icon-btn:hover { color: var(--text); border-color: #64748b; background: #263347; }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover { color: var(--text); border-color: #64748b; }
+    .tab-btn.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .tab-btn.custom::after {
+      content: " •";
+      color: #4ade80;
+    }
+
+    .scope-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>ChickenSee Sensor Monitor</h1>
+        <p>Real-time ESP32 telemetry &bull; 2 Pens &bull; <span id="streamState">Connecting…</span></p>
+      </div>
+      <div class="summary">
+        <div class="pill">
+          <span id="connDot" class="dot"></span>
+          <span id="activeCount">0 / 0 Active</span>
+        </div>
+        <div class="pill" id="clock">--:--:--</div>
+        <button class="btn" id="openSettingsBtn" type="button">&#9881; Settings</button>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="error-banner">
+      Cannot reach collector API. Make sure ChickenSee (start.bat) is running.
+    </div>
+
+    <div id="sections"></div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsBackdrop" class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle">System Settings</h2>
+        <button class="btn" id="closeSettingsBtn" type="button">Close</button>
+      </div>
+
+      <div id="settingsMsg" class="modal-msg"></div>
+
+      <div id="settingsTabs" class="tabs"></div>
+
+      <form id="settingsForm">
+        <div class="settings-group">
+          <div class="scope-bar">
+            <h3 id="thresholdHeading" style="margin-bottom:0;">Alert Thresholds</h3>
+            <button class="btn" id="resetNodeBtn" type="button" style="display:none; padding:4px 10px; font-size:0.74rem;">
+              Reset to Global Defaults
+            </button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="temp_warn_high">Temp Warning (&deg;C)</label>
+              <input id="temp_warn_high" type="number" step="0.5" min="20" max="45" />
+            </div>
+            <div class="field">
+              <label for="sound_warn_db">Sound Warning (dB)</label>
+              <input id="sound_warn_db" type="number" step="0.5" min="50" max="110" />
+            </div>
+            <div class="field">
+              <label for="hum_crit_low">Humidity Crit Low (%)</label>
+              <input id="hum_crit_low" type="number" step="1" min="5" max="50" />
+            </div>
+            <div class="field">
+              <label for="hum_warn_low">Humidity Warn Low (%)</label>
+              <input id="hum_warn_low" type="number" step="1" min="10" max="60" />
+            </div>
+            <div class="field">
+              <label for="hum_warn_high">Humidity Warn High (%)</label>
+              <input id="hum_warn_high" type="number" step="1" min="60" max="95" />
+            </div>
+            <div class="field">
+              <label for="hum_crit_high">Humidity Crit High (%)</label>
+              <input id="hum_crit_high" type="number" step="1" min="70" max="100" />
+            </div>
+            <div class="field">
+              <label for="ammonia_warn_ppm">Ammonia Warn (ppm)</label>
+              <input id="ammonia_warn_ppm" type="number" step="0.5" min="1" max="50" />
+            </div>
+            <div class="field">
+              <label for="ammonia_crit_ppm">Ammonia Crit (ppm)</label>
+              <input id="ammonia_crit_ppm" type="number" step="0.5" min="5" max="100" />
+            </div>
+          </div>
+        </div>
+
+        <div id="globalOnlySections">
+          <div class="settings-group">
+            <h3>Recording &amp; Cloud Sync</h3>
+          <div class="check-row" style="margin-bottom: 12px;">
+            <label class="check-item">
+              <input id="rec_always" type="checkbox" />
+              Record 24/7 (ignore schedule window)
+            </label>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Schedule Start (HH:MM)</label>
+              <div class="time-row">
+                <input id="rec_start_h" type="number" min="0" max="23" /> :
+                <input id="rec_start_m" type="number" min="0" max="59" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Schedule End (HH:MM)</label>
+              <div class="time-row">
+                <input id="rec_end_h" type="number" min="0" max="23" /> :
+                <input id="rec_end_m" type="number" min="0" max="59" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="segment_seconds">Auto-save Video + SQLite</label>
+              <select id="segment_seconds"></select>
+            </div>
+            <div class="field">
+              <label for="sync_interval_s">Supabase Sync Interval</label>
+              <select id="sync_interval_s"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <h3>Camera Overlay HUD</h3>
+          <div class="form-grid" style="margin-bottom: 10px;">
+            <div class="field">
+              <label for="overlay_position">HUD Alignment</label>
+              <select id="overlay_position"></select>
+            </div>
+          </div>
+          <div class="check-row">
+            <label class="check-item"><input id="overlay_enabled" type="checkbox" /> Enable HUD</label>
+            <label class="check-item"><input id="show_temp" type="checkbox" /> Temp</label>
+            <label class="check-item"><input id="show_humidity" type="checkbox" /> Humidity</label>
+            <label class="check-item"><input id="show_ammonia" type="checkbox" /> Ammonia</label>
+            <label class="check-item"><input id="show_sound" type="checkbox" /> Sound</label>
+          </div>
+        </div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn" id="cancelSettingsBtn" type="button">Cancel</button>
+          <button class="btn primary" type="submit">Save &amp; Apply</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const STATUS_MAP = {
+      0: { cls: "ok",   label: "OK" },
+      1: { cls: "warn", label: "WARN" },
+      2: { cls: "crit", label: "CRIT" },
+    };
+
+    function fmt(val, unit, decimals) {
+      if (val === null || val === undefined) return "N/A";
+      const num = Number(val);
+      if (Number.isNaN(num)) return "N/A";
+      return `${decimals ? num.toFixed(decimals) : Math.round(num)}${unit}`;
+    }
+
+    function fmtLastSeen(iso) {
+      if (!iso) return "No data yet";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      const diffSec = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+      if (diffSec < 60) return `Updated ${diffSec}s ago`;
+      const mins = Math.floor(diffSec / 60);
+      return `Updated ${mins}m ${diffSec % 60}s ago`;
+    }
+
+    function metricTile(label, value, statusCode, hasValue) {
+      const st = STATUS_MAP[statusCode] || STATUS_MAP[0];
+      const tag = hasValue
+        ? `<span class="metric-tag ${st.cls}">${st.label}</span>`
+        : "";
+      return `
+        <div class="metric">
+          <div class="metric-label"><span>${label}</span>${tag}</div>
+          <div class="metric-value">${value}</div>
+        </div>
+      `;
+    }
+
+    function renderCard(nodeId, snap) {
+      const offline = Boolean(snap.stale);
+      const worst = Math.max(
+        snap.temp_status || 0,
+        snap.hum_status || 0,
+        snap.ammonia_status || 0,
+        snap.sound_status || 0
+      );
+
+      let cardCls = "card";
+      let badgeCls = "off";
+      let badgeText = "OFFLINE";
+
+      if (offline) {
+        cardCls += " offline";
+      } else {
+        const st = STATUS_MAP[worst] || STATUS_MAP[0];
+        badgeCls = st.cls;
+        badgeText = worst === 0 ? "ACTIVE" : st.label;
+        if (worst === 1) cardCls += " status-warn";
+        if (worst === 2) cardCls += " status-crit";
+      }
+
+      return `
+        <div class="${cardCls}">
+          <div class="card-top">
+            <div class="node-name">${nodeId}</div>
+            <div class="card-actions">
+              <span class="badge ${badgeCls}">
+                <span class="dot ${offline ? "" : "online"}"></span>
+                ${badgeText}
+              </span>
+              <button class="icon-btn" type="button" title="Configure ${nodeId} thresholds" onclick="openSettings('${nodeId}')">&#9881;</button>
+            </div>
+          </div>
+          <div class="metrics">
+            ${metricTile("Temperature", fmt(snap.temperature, " °C", 1), snap.temp_status, snap.temperature !== null)}
+            ${metricTile("Humidity",    fmt(snap.humidity,    " %",   0), snap.hum_status,  snap.humidity !== null)}
+            ${metricTile("Ammonia",     fmt(snap.ammonia_ppm, " ppm", 1), snap.ammonia_status, snap.ammonia_ppm !== null)}
+            ${metricTile("Sound",       fmt(snap.sound_db,    " dB",  1), snap.sound_status,   snap.sound_db !== null)}
+          </div>
+          <div class="card-footer">
+            <span>${fmtLastSeen(snap.recorded_at)}</span>
+            <span>${snap.recorded_at ? snap.recorded_at.slice(11, 19) + " UTC" : ""}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function penNameFromNodeId(nodeId) {
+      if (nodeId.includes("_")) return nodeId.split("_")[0];
+      if (nodeId.includes("-")) return nodeId.split("-")[0];
+      return nodeId;
+    }
+
+    function cameraSubForPen(penName) {
+      const lower = penName.toLowerCase();
+      if (lower === "pen1") return "Tapo C530WS";
+      if (lower === "pen2") return "V380 Camera";
+      return "";
+    }
+
+    function groupNodes(nodesObj) {
+      const map = new Map();
+      for (const [id, snap] of Object.entries(nodesObj)) {
+        const pen = penNameFromNodeId(id);
+        if (!map.has(pen)) map.set(pen, []);
+        map.get(pen).push([id, snap]);
+      }
+      return Array.from(map.entries()).map(([pen, items]) => ({
+        title: pen,
+        sub: cameraSubForPen(pen),
+        items,
+      }));
+    }
+
+    function renderDashboard(data) {
+      const nodes = data.nodes || {};
+      const entries = Object.entries(nodes);
+      const active = entries.filter(([, s]) => !s.stale).length;
+
+      document.getElementById("errorBanner").style.display = "none";
+      document.getElementById("activeCount").textContent = `${active} / ${entries.length} Active`;
+      const dot = document.getElementById("connDot");
+      dot.className = active > 0 ? "dot online" : "dot";
+
+      const groups = groupNodes(nodes);
+      document.getElementById("sections").innerHTML = groups.map(g => `
+        <section>
+          <div class="section-header">
+            <div class="section-title">${g.title}</div>
+            <div class="section-sub">${g.sub}</div>
+          </div>
+          <div class="grid">
+            ${g.items.map(([id, snap]) => renderCard(id, snap)).join("")}
+          </div>
+        </section>
+      `).join("");
+    }
+
+    function updateClock() {
+      document.getElementById("clock").textContent = new Date().toLocaleTimeString();
+    }
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    function connectRealtime() {
+      const stateEl = document.getElementById("streamState");
+      const es = new EventSource("/api/events");
+
+      es.onopen = () => {
+        stateEl.textContent = "Real-time stream connected";
+        document.getElementById("errorBanner").style.display = "none";
+      };
+
+      es.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          renderDashboard(data);
+        } catch (_err) {
+          // Ignore malformed event frames
+        }
+      };
+
+      es.onerror = () => {
+        stateEl.textContent = "Reconnecting…";
+        document.getElementById("errorBanner").style.display = "block";
+        document.getElementById("connDot").className = "dot error";
+      };
+    }
+
+    connectRealtime();
+
+    // ── Settings modal logic (Global + Per-Node) ─────────────────────────────
+    const backdrop = document.getElementById("settingsBackdrop");
+    const msgEl = document.getElementById("settingsMsg");
+    const tabsEl = document.getElementById("settingsTabs");
+    const globalOnlyEl = document.getElementById("globalOnlySections");
+    const thresholdHeadingEl = document.getElementById("thresholdHeading");
+    const resetNodeBtn = document.getElementById("resetNodeBtn");
+
+    const FLOAT_FIELDS = [
+      "temp_warn_high", "hum_crit_low", "hum_warn_low", "hum_warn_high",
+      "hum_crit_high", "ammonia_warn_ppm", "ammonia_crit_ppm", "sound_warn_db"
+    ];
+    const INT_FIELDS = [
+      "rec_start_h", "rec_start_m", "rec_end_h", "rec_end_m",
+      "segment_seconds", "sync_interval_s"
+    ];
+    const BOOL_FIELDS = [
+      "rec_always", "overlay_enabled",
+      "show_temp", "show_humidity", "show_ammonia", "show_sound"
+    ];
+
+    let draftSettings = null;
+    let availableNodes = [];
+    let activeTab = "global";
+
+    function showSettingsMsg(text, kind) {
+      msgEl.textContent = text;
+      msgEl.className = kind ? `modal-msg ${kind}` : "modal-msg";
+    }
+
+    function populateSelect(id, options, selectedValue) {
+      const el = document.getElementById(id);
+      el.innerHTML = options.map(opt => {
+        const [label, val] = Array.isArray(opt) ? opt : [opt, opt];
+        const sel = String(val) === String(selectedValue) ? "selected" : "";
+        return `<option value="${val}" ${sel}>${label}</option>`;
+      }).join("");
+    }
+
+    function captureActiveTabToDraft() {
+      if (!draftSettings) return;
+      if (activeTab === "global") {
+        for (const k of FLOAT_FIELDS) {
+          draftSettings[k] = Number(document.getElementById(k).value);
+        }
+        draftSettings.overlay_position = document.getElementById("overlay_position").value;
+        for (const k of INT_FIELDS) {
+          draftSettings[k] = parseInt(document.getElementById(k).value, 10);
+        }
+        for (const k of BOOL_FIELDS) {
+          draftSettings[k] = document.getElementById(k).checked;
+        }
+      } else {
+        if (!draftSettings.node_thresholds) draftSettings.node_thresholds = {};
+        const nodeObj = {};
+        let differs = false;
+        for (const k of FLOAT_FIELDS) {
+          const val = Number(document.getElementById(k).value);
+          nodeObj[k] = val;
+          if (val !== Number(draftSettings[k])) differs = true;
+        }
+        if (differs || draftSettings.node_thresholds[activeTab]) {
+          draftSettings.node_thresholds[activeTab] = nodeObj;
+        }
+      }
+    }
+
+    function renderSettingsTabs() {
+      const nt = (draftSettings && draftSettings.node_thresholds) || {};
+      const allTabs = ["global", ...availableNodes];
+      tabsEl.innerHTML = allTabs.map(tab => {
+        const isGlobal = tab === "global";
+        const label = isGlobal ? "Global" : tab;
+        const activeCls = tab === activeTab ? "active" : "";
+        const customCls = !isGlobal && nt[tab] ? "custom" : "";
+        return `<button type="button" class="tab-btn ${activeCls} ${customCls}" data-tab="${tab}">${label}</button>`;
+      }).join("");
+
+      tabsEl.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          captureActiveTabToDraft();
+          activeTab = btn.dataset.tab;
+          renderActiveTabFields();
+          renderSettingsTabs();
+        });
+      });
+    }
+
+    function renderActiveTabFields() {
+      if (!draftSettings) return;
+      const isGlobal = activeTab === "global";
+      globalOnlyEl.style.display = isGlobal ? "block" : "none";
+      resetNodeBtn.style.display = isGlobal ? "none" : "inline-flex";
+
+      const nt = (draftSettings.node_thresholds || {})[activeTab] || {};
+      thresholdHeadingEl.textContent = isGlobal
+        ? "Global Default Thresholds"
+        : `${activeTab} — Individual Thresholds`;
+
+      for (const k of FLOAT_FIELDS) {
+        document.getElementById(k).value = isGlobal
+          ? draftSettings[k]
+          : (nt[k] !== undefined ? nt[k] : draftSettings[k]);
+      }
+
+      if (isGlobal) {
+        for (const k of ["rec_start_h", "rec_start_m", "rec_end_h", "rec_end_m"]) {
+          document.getElementById(k).value = draftSettings[k];
+        }
+        for (const k of BOOL_FIELDS) {
+          document.getElementById(k).checked = Boolean(draftSettings[k]);
+        }
+      }
+    }
+
+    async function openSettings(targetTab = "global") {
+      showSettingsMsg("", "");
+      backdrop.classList.add("open");
+      try {
+        const res = await fetch("/api/settings", { cache: "no-store" });
+        const data = await res.json();
+        draftSettings = JSON.parse(JSON.stringify(data.settings));
+        if (!draftSettings.node_thresholds) draftSettings.node_thresholds = {};
+        availableNodes = data.nodes || [];
+        activeTab = (targetTab && availableNodes.includes(targetTab)) ? targetTab : "global";
+
+        populateSelect("segment_seconds", data.options.segment, draftSettings.segment_seconds);
+        populateSelect("sync_interval_s", data.options.sync, draftSettings.sync_interval_s);
+        populateSelect("overlay_position", data.options.position, draftSettings.overlay_position);
+
+        renderSettingsTabs();
+        renderActiveTabFields();
+      } catch (_err) {
+        showSettingsMsg("Could not load settings from server.", "err");
+      }
+    }
+
+    function closeSettings() {
+      backdrop.classList.remove("open");
+    }
+
+    resetNodeBtn.addEventListener("click", () => {
+      if (!draftSettings || activeTab === "global") return;
+      if (draftSettings.node_thresholds) {
+        delete draftSettings.node_thresholds[activeTab];
+      }
+      renderActiveTabFields();
+      renderSettingsTabs();
+      showSettingsMsg(`${activeTab} reset to global defaults (click Save & Apply).`, "ok");
+    });
+
+    document.getElementById("openSettingsBtn").addEventListener("click", () => openSettings("global"));
+    document.getElementById("closeSettingsBtn").addEventListener("click", closeSettings);
+    document.getElementById("cancelSettingsBtn").addEventListener("click", closeSettings);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeSettings();
+    });
+
+    document.getElementById("settingsForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      captureActiveTabToDraft();
+
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(draftSettings),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showSettingsMsg((data.errors || ["Failed to save settings."]).join(" "), "err");
+          return;
+        }
+        draftSettings = data.settings;
+        renderSettingsTabs();
+        showSettingsMsg("Settings saved and applied live!", "ok");
+        setTimeout(closeSettings, 900);
+      } catch (_err) {
+        showSettingsMsg("Network error while saving settings.", "err");
+      }
+    });
+  </script>
+</body>
+</html>

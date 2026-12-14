@@ -22,7 +22,39 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-# ── Serial Port ───────────────────────────────────────────────────────────────
+# ── Sensor Collector (Wireless ESP32 HTTP / Legacy USB Serial) ────────────────
+# [CONFIG] How sensors connect to the OptiPlex:
+#   "http"   — Wireless ESP32 nodes POST JSON over local Wi-Fi (recommended)
+#   "serial" — Legacy single Arduino Uno over USB serial
+#   "both"   — Accept wireless ESP32 HTTP posts AND USB serial at the same time
+COLLECTOR_MODE: str = os.environ.get("COLLECTOR_MODE", "http").strip().lower()
+
+# [CONFIG] HTTP listener for wireless ESP32 nodes on the local network.
+ESP32_HTTP_HOST: str = os.environ.get("ESP32_HTTP_HOST", "192.168.254.119").strip()
+ESP32_HTTP_PORT: int = int(os.environ.get("ESP32_HTTP_PORT", "8080"))
+
+# [CONFIG] Expected ESP32 node IDs (2 pens x 3 ESP32 nodes by default).
+# Override via ESP32_NODES in .env (comma-separated).
+def _parse_csv(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+ESP32_NODE_IDS: list[str] = _parse_csv(
+    os.environ.get(
+        "ESP32_NODES",
+        "Pen1_Up,Pen1_Middle,Pen1_Down,Pen2_Up,Pen2_Middle,Pen2_Down",
+    )
+)
+
+# [CONFIG] Seconds without a reading before a node is shown as OFFLINE on HUD.
+ESP32_STALE_SECONDS: float = float(os.environ.get("ESP32_STALE_SECONDS", "15.0"))
+
+# [CONFIG] Optional per-camera HUD node filters (comma-separated).
+# Leave blank to display ALL nodes on both Tapo and V380 displays.
+TAPO_HUD_NODES: list[str] = _parse_csv(os.environ.get("TAPO_HUD_NODES", ""))
+V380_HUD_NODES: list[str] = _parse_csv(os.environ.get("V380_HUD_NODES", ""))
+
+# ── Serial Port (legacy Arduino Uno) ──────────────────────────────────────────
 # [CONFIG] USB port the Arduino Uno is connected to. Leave blank to auto-detect.
 #   Windows      : "COM3", "COM4" … (check Arduino IDE → Tools → Port)
 #   Linux mini PC: "/dev/ttyACM0"  or  "/dev/ttyUSB0"
@@ -56,7 +88,7 @@ SUPABASE_TABLE: str = "sensor_logs"
 SYNC_BATCH_SIZE: int = 500
 
 # [CONFIG] Seconds between Supabase sync attempts.
-SYNC_INTERVAL_S: float = 30.0
+SYNC_INTERVAL_S: float = float(os.environ.get("SYNC_INTERVAL_S", "30.0"))
 
 # ── Tapo C530WS IP Camera (RTSP over Wi-Fi or routed network) ─────────────────
 # The mini PC can reach the camera locally, through a VPN, or through a
@@ -182,6 +214,7 @@ def get_camera_configs() -> list[dict]:
             "window_title": "Sensor Feed - Tapo C530WS",
             "endpoints": get_tapo_endpoints(),
             "fallback_index": TAPO_FALLBACK_CAMERA_INDEX,
+            "hud_nodes": list(TAPO_HUD_NODES),
         }
     ]
     v380_endpoints = get_v380_endpoints()
@@ -193,6 +226,7 @@ def get_camera_configs() -> list[dict]:
                 "window_title": "Sensor Feed - V380",
                 "endpoints": v380_endpoints,
                 "fallback_index": None,
+                "hud_nodes": list(V380_HUD_NODES),
             }
         )
     return cameras
@@ -221,7 +255,7 @@ SHOW_PREVIEW: bool = _env_bool("SHOW_PREVIEW", IS_WINDOWS)
 VIDEO_SAVE_PATH: str = str(SENSOR_DIR / "recordings")
 
 # [CONFIG] Length of each video segment in seconds. 3600 = 1 hour.
-VIDEO_SEGMENT_DURATION: int = 3600
+VIDEO_SEGMENT_DURATION: int = int(os.environ.get("VIDEO_SEGMENT_DURATION", "3600"))
 
 # [CONFIG] Alignment in the sensor strip appended below the camera image.
 #   Options: "bottom-left", "bottom-right"
@@ -232,7 +266,7 @@ VIDEO_WIDTH:  int = 1280
 VIDEO_HEIGHT: int = 720
 
 # [CONFIG] Frames per second.
-VIDEO_FPS: float = 20.0
+VIDEO_FPS: float = float(os.environ.get("VIDEO_FPS", "20.0"))
 
 # [CONFIG] OpenCV FourCC codec.
 #   "mp4v" → .mp4  (works on Windows and Linux)
@@ -241,15 +275,17 @@ VIDEO_FOURCC: str = "mp4v"
 VIDEO_EXT:    str = ".mp4"
 
 # ── Sensor Conversion ─────────────────────────────────────────────────────────
-# [CONFIG] MQ-137 full-scale PPM at ADC = 1023.
+# [CONFIG] MQ-135 / MQ-137 full-scale PPM at ADC = 1023.
 #   formula: ppm = (raw / 1023) * MQ137_MAX_PPM
 #   100 ppm gives good resolution in the 0–25 ppm warning range.
 #   Calibrate against a reference gas for accurate absolute values.
-MQ137_MAX_PPM: float = 100.0
+MQ137_MAX_PPM: float = float(
+    os.environ.get("MQ135_MAX_PPM", os.environ.get("MQ137_MAX_PPM", "100.0"))
+)
 
-# [CONFIG] LM386 ADC 0–1023 mapped to this dB range.
-SOUND_DB_MIN: float = 40.0
-SOUND_DB_MAX: float = 90.0
+# [CONFIG] KY-038 / LM386 ADC 0–1023 mapped to this dB range.
+SOUND_DB_MIN: float = float(os.environ.get("SOUND_DB_MIN", "40.0"))
+SOUND_DB_MAX: float = float(os.environ.get("SOUND_DB_MAX", "90.0"))
 
 # ── Alert Thresholds (§3.3.7.x — poultry welfare guidelines) ─────────────────
 # Source: Hendrix Genetics (2026), Poultry Hub (2026), Goel et al. (2021),
@@ -277,6 +313,9 @@ AMMONIA_WARN_PPM: float = 25.0   # ≥ 25 ppm → harmful to respiratory health
 
 # Sound (dB)
 SOUND_WARN_DB: float = 75.0      # > 75 dB → potential flock distress
+
+# Optional per-node threshold overrides: {node_id: {threshold_key: value}}
+NODE_THRESHOLDS: dict[str, dict[str, float]] = {}
 
 # ── Status codes ──────────────────────────────────────────────────────────────
 STATUS_NORMAL   = 0
@@ -310,56 +349,72 @@ def adc_to_db(raw) -> float | None:
 
 # ── Alert evaluation helpers ──────────────────────────────────────────────────
 
-def eval_temp(t) -> int:
+def _node_th(node_id: str | None, key: str, default: float) -> float:
+    if node_id and node_id in NODE_THRESHOLDS:
+        val = NODE_THRESHOLDS[node_id].get(key)
+        if val is not None:
+            return float(val)
+    return default
+
+
+def eval_temp(t, node_id: str | None = None) -> int:
     """
-    NORMAL  : 18–29 °C
-    WARNING : ≥ 30 °C  (heat stress — §3.3.7.1)
+    NORMAL  : < temp_warn_high
+    WARNING : ≥ temp_warn_high  (heat stress — §3.3.7.1)
     """
     if t is None:
         return STATUS_NORMAL
-    if t >= TEMP_WARN_HIGH:
+    warn_high = _node_th(node_id, "temp_warn_high", TEMP_WARN_HIGH)
+    if t >= warn_high:
         return STATUS_WARNING
     return STATUS_NORMAL
 
 
-def eval_humidity(h) -> int:
+def eval_humidity(h, node_id: str | None = None) -> int:
     """
-    NORMAL   : HUMIDITY_WARN_LOW – HUMIDITY_WARN_HIGH
+    NORMAL   : hum_warn_low – hum_warn_high
     WARNING  : between warn and crit bounds
-    CRITICAL : < HUMIDITY_CRIT_LOW  or  > HUMIDITY_CRIT_HIGH
+    CRITICAL : < hum_crit_low  or  > hum_crit_high
     """
     if h is None:
         return STATUS_NORMAL
-    if h < HUMIDITY_CRIT_LOW or h > HUMIDITY_CRIT_HIGH:
+    crit_low = _node_th(node_id, "hum_crit_low", HUMIDITY_CRIT_LOW)
+    crit_high = _node_th(node_id, "hum_crit_high", HUMIDITY_CRIT_HIGH)
+    warn_low = _node_th(node_id, "hum_warn_low", HUMIDITY_WARN_LOW)
+    warn_high = _node_th(node_id, "hum_warn_high", HUMIDITY_WARN_HIGH)
+    if h < crit_low or h > crit_high:
         return STATUS_CRITICAL
-    if h < HUMIDITY_WARN_LOW or h > HUMIDITY_WARN_HIGH:
+    if h < warn_low or h > warn_high:
         return STATUS_WARNING
     return STATUS_NORMAL
 
 
-def eval_ammonia(ppm) -> int:
+def eval_ammonia(ppm, node_id: str | None = None) -> int:
     """
-    NORMAL   : < AMMONIA_SAFE_PPM
-    WARNING  : AMMONIA_SAFE_PPM – AMMONIA_WARN_PPM
-    CRITICAL : ≥ AMMONIA_WARN_PPM
+    NORMAL   : < ammonia_warn_ppm
+    WARNING  : ammonia_warn_ppm – ammonia_crit_ppm
+    CRITICAL : ≥ ammonia_crit_ppm
     """
     if ppm is None:
         return STATUS_NORMAL
-    if ppm >= AMMONIA_WARN_PPM:
+    crit_ppm = _node_th(node_id, "ammonia_crit_ppm", AMMONIA_WARN_PPM)
+    warn_ppm = _node_th(node_id, "ammonia_warn_ppm", AMMONIA_SAFE_PPM)
+    if ppm >= crit_ppm:
         return STATUS_CRITICAL
-    if ppm >= AMMONIA_SAFE_PPM:
+    if ppm >= warn_ppm:
         return STATUS_WARNING
     return STATUS_NORMAL
 
 
-def eval_sound(db_val) -> int:
+def eval_sound(db_val, node_id: str | None = None) -> int:
     """
-    NORMAL  : ≤ SOUND_WARN_DB
-    WARNING : > SOUND_WARN_DB
+    NORMAL  : ≤ sound_warn_db
+    WARNING : > sound_warn_db
     """
     if db_val is None:
         return STATUS_NORMAL
-    if db_val > SOUND_WARN_DB:
+    warn_db = _node_th(node_id, "sound_warn_db", SOUND_WARN_DB)
+    if db_val > warn_db:
         return STATUS_WARNING
     return STATUS_NORMAL
 
@@ -368,7 +423,7 @@ def eval_sound(db_val) -> int:
 
 def apply_settings(s: dict) -> None:
     """
-    Called by main.py after the setup UI returns.
+    Called by main.py after the setup UI returns or settings are saved via HTTP.
     Overwrites the module-level threshold variables so every module
     that imports config sees the user-chosen values.
     """
@@ -378,6 +433,7 @@ def apply_settings(s: dict) -> None:
     global AMMONIA_SAFE_PPM, AMMONIA_WARN_PPM
     global SOUND_WARN_DB
     global SYNC_INTERVAL_S, VIDEO_SEGMENT_DURATION
+    global NODE_THRESHOLDS
 
     TEMP_WARN_HIGH       = float(s.get("temp_warn_high",   TEMP_WARN_HIGH))
     HUMIDITY_WARN_LOW    = float(s.get("hum_warn_low",     HUMIDITY_WARN_LOW))
@@ -390,6 +446,16 @@ def apply_settings(s: dict) -> None:
     SYNC_INTERVAL_S      = float(s.get("sync_interval_s",  SYNC_INTERVAL_S))
     VIDEO_SEGMENT_DURATION = int(s.get("segment_seconds",  VIDEO_SEGMENT_DURATION))
 
+    raw_nodes = s.get("node_thresholds")
+    if isinstance(raw_nodes, dict):
+        NODE_THRESHOLDS = {
+            str(nid): {k: float(v) for k, v in th.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+            for nid, th in raw_nodes.items()
+            if isinstance(th, dict)
+        }
+    else:
+        NODE_THRESHOLDS = {}
+
     print(
         f"[config] Thresholds applied — "
         f"Temp warn≥{TEMP_WARN_HIGH}°C | "
@@ -397,4 +463,5 @@ def apply_settings(s: dict) -> None:
         f"crit <{HUMIDITY_CRIT_LOW} >{HUMIDITY_CRIT_HIGH}% | "
         f"NH3 warn≥{AMMONIA_SAFE_PPM} crit≥{AMMONIA_WARN_PPM} ppm | "
         f"Sound warn>{SOUND_WARN_DB} dB"
+        + (f" | {len(NODE_THRESHOLDS)} custom node(s)" if NODE_THRESHOLDS else "")
     )

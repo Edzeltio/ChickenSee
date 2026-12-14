@@ -74,32 +74,48 @@ POSITION_OPTIONS = ["bottom-left", "bottom-right"]
 SETTINGS_LOAD_WARNING: str | None = None
 
 
-def _validate_values(settings: dict) -> list[str]:
-    """Validate all editable values, including values typed into spinboxes."""
-    errors = []
-    ranges = [
-        ("temp_warn_high", "Temperature warning", 20, 45),
-        ("hum_warn_low", "Humidity warning low", 10, 60),
-        ("hum_warn_high", "Humidity warning high", 60, 95),
-        ("hum_crit_low", "Humidity critical low", 5, 50),
-        ("hum_crit_high", "Humidity critical high", 70, 100),
-        ("ammonia_warn_ppm", "Ammonia warning", 1, 50),
-        ("ammonia_crit_ppm", "Ammonia critical", 5, 100),
-        ("sound_warn_db", "Sound warning", 50, 110),
-    ]
+_THRESHOLD_RANGES = [
+    ("temp_warn_high", "Temperature warning", 20, 45),
+    ("hum_warn_low", "Humidity warning low", 10, 60),
+    ("hum_warn_high", "Humidity warning high", 60, 95),
+    ("hum_crit_low", "Humidity critical low", 5, 50),
+    ("hum_crit_high", "Humidity critical high", 70, 100),
+    ("ammonia_warn_ppm", "Ammonia warning", 1, 50),
+    ("ammonia_crit_ppm", "Ammonia critical", 5, 100),
+    ("sound_warn_db", "Sound warning", 50, 110),
+]
 
-    for key, label, minimum, maximum in ranges:
-        raw_value = settings.get(key)
+
+def _validate_threshold_dict(th: dict, prefix: str = "") -> list[str]:
+    errors = []
+    for key, label, minimum, maximum in _THRESHOLD_RANGES:
+        raw_value = th.get(key)
         if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
-            errors.append(f"{label} must be a number between {minimum} and {maximum}.")
+            errors.append(f"{prefix}{label} must be a number between {minimum} and {maximum}.")
             continue
         try:
             value = float(raw_value)
         except (KeyError, TypeError, ValueError, OverflowError):
-            errors.append(f"{label} must be a number between {minimum} and {maximum}.")
+            errors.append(f"{prefix}{label} must be a number between {minimum} and {maximum}.")
             continue
         if not math.isfinite(value) or not minimum <= value <= maximum:
-            errors.append(f"{label} must be between {minimum} and {maximum}.")
+            errors.append(f"{prefix}{label} must be between {minimum} and {maximum}.")
+
+    try:
+        if float(th["hum_crit_low"]) >= float(th["hum_warn_low"]):
+            errors.append(f"{prefix}Humidity critical-low must be less than warn-low.")
+        if float(th["hum_warn_high"]) >= float(th["hum_crit_high"]):
+            errors.append(f"{prefix}Humidity warn-high must be less than critical-high.")
+        if float(th["ammonia_warn_ppm"]) >= float(th["ammonia_crit_ppm"]):
+            errors.append(f"{prefix}Ammonia warning must be less than critical.")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass  # Individual range errors explain the invalid or missing values.
+    return errors
+
+
+def _validate_values(settings: dict) -> list[str]:
+    """Validate all editable values, including per-node threshold overrides."""
+    errors = _validate_threshold_dict(settings)
 
     for key, label, maximum in (
         ("rec_start_h", "Start hour", 23),
@@ -137,15 +153,20 @@ def _validate_values(settings: dict) -> list[str]:
     if settings.get("overlay_position") not in POSITION_OPTIONS:
         errors.append("Overlay position must be one of the listed options.")
 
-    try:
-        if float(settings["hum_crit_low"]) >= float(settings["hum_warn_low"]):
-            errors.append("Humidity critical-low must be less than warn-low.")
-        if float(settings["hum_warn_high"]) >= float(settings["hum_crit_high"]):
-            errors.append("Humidity warn-high must be less than critical-high.")
-        if float(settings["ammonia_warn_ppm"]) >= float(settings["ammonia_crit_ppm"]):
-            errors.append("Ammonia warning must be less than critical.")
-    except (KeyError, TypeError, ValueError, OverflowError):
-        pass  # Individual range errors explain the invalid or missing values.
+    node_thresholds = settings.get("node_thresholds")
+    if node_thresholds is not None:
+        if not isinstance(node_thresholds, dict):
+            errors.append("Per-node thresholds must be a JSON object.")
+        else:
+            for node_id, override in node_thresholds.items():
+                if not isinstance(override, dict):
+                    errors.append(f"{node_id}: thresholds must be a JSON object.")
+                    continue
+                merged = {
+                    k: override.get(k, settings.get(k, DEFAULTS[k]))
+                    for k, _, _, _ in _THRESHOLD_RANGES
+                }
+                errors.extend(_validate_threshold_dict(merged, prefix=f"{node_id}: "))
     return errors
 
 

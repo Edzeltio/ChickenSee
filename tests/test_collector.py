@@ -55,6 +55,8 @@ class CollectorReconnectTests(unittest.TestCase):
         self.simulate_patch.start()
         self.retry_patch = patch.object(collector, "ARDUINO_RETRY_INTERVAL_S", 0.01)
         self.retry_patch.start()
+        self.mode_patch = patch.object(config, "COLLECTOR_MODE", "serial")
+        self.mode_patch.start()
         self.port_patch = patch.object(config, "SERIAL_PORT", "")
         self.port_patch.start()
 
@@ -62,6 +64,7 @@ class CollectorReconnectTests(unittest.TestCase):
         self.seed_patch.stop()
         self.simulate_patch.stop()
         self.retry_patch.stop()
+        self.mode_patch.stop()
         self.port_patch.stop()
 
     def test_waits_when_missing_then_reads_after_board_is_attached(self):

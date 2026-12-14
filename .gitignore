@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 !.env.*.example
+esp32_secrets.h
 
 .replit
 

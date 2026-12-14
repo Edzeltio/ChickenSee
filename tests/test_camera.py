@@ -254,7 +254,7 @@ class MultiCameraRecordingTests(unittest.TestCase):
             patch.object(
                 camera,
                 "_draw_overlay",
-                side_effect=lambda frame, _data, _elapsed=0, camera_name=None: frame,
+                side_effect=lambda frame, _data, _elapsed=0, camera_name=None, nodes=None: frame,
             ),
         ):
             camera.run(stop_event)
