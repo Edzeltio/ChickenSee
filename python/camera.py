@@ -5,9 +5,11 @@ Records continuous video to hourly MP4 segments.
 Sensor values and alert status are burned into every frame.
 """
 
+import socket
 import threading
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -356,13 +358,30 @@ def _draw_multi_node_overlay(
 
 
 # ── Camera open helpers ───────────────────────────────────────────────────────
+def _is_rtsp_reachable(rtsp_url: str, timeout: float | None = None) -> bool:
+    """Fast TCP check to avoid 30-second FFmpeg RTSP hangs when a camera is offline."""
+    parsed = urlparse(rtsp_url)
+    host = parsed.hostname
+    if not host:
+        return False
+    port = parsed.port or 554
+    probe_timeout = config.RTSP_PROBE_TIMEOUT_S if timeout is None else timeout
+    try:
+        with socket.create_connection((host, port), timeout=probe_timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _open_rtsp(rtsp_url: str) -> cv2.VideoCapture | None:
-    """Open the Tapo RTSP stream via FFmpeg backend.
+    """Open an RTSP stream via FFmpeg backend after verifying TCP reachability.
 
     CAP_PROP_BUFFERSIZE = 1 keeps the frame close to real-time by
     discarding buffered frames rather than playing them back late.
-    Returns None if the stream cannot be opened.
+    Returns None if the stream cannot be reached or opened.
     """
+    if not _is_rtsp_reachable(rtsp_url):
+        return None
     cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
     if not cap.isOpened():
         return None
@@ -407,6 +426,52 @@ def _open_local_camera(index: int) -> cv2.VideoCapture | None:
     return cap
 
 
+def _probe_camera(
+    cam_cfg: dict,
+    stop_event: threading.Event,
+) -> dict | None:
+    """Check whether a configured camera (RTSP or local fallback) is available."""
+    cam_id = cam_cfg["id"]
+    cam_name = cam_cfg["name"]
+    endpoints = cam_cfg["endpoints"]
+    fallback_index = cam_cfg.get("fallback_index")
+    prefix = f"[camera:{cam_id}]"
+
+    if stop_event.is_set():
+        return None
+
+    if endpoints:
+        print(f"{prefix} Checking {cam_name} ({len(endpoints)} endpoint(s)) …")
+        for index, (label, rtsp_url) in enumerate(endpoints):
+            if stop_event.is_set():
+                return None
+            cap = _open_rtsp(rtsp_url)
+            if cap is not None:
+                return {
+                    "cam_cfg": cam_cfg,
+                    "cap": cap,
+                    "endpoint_index": index,
+                    "using_rtsp": True,
+                    "source_label": f"{cam_name} RTSP ({label})",
+                }
+        print(f"{prefix} {cam_name} RTSP unavailable.")
+
+    if fallback_index is not None and not stop_event.is_set():
+        print(f"{prefix} Checking local camera fallback (index {fallback_index}) …")
+        cap = _open_local_camera(fallback_index)
+        if cap is not None:
+            return {
+                "cam_cfg": cam_cfg,
+                "cap": cap,
+                "endpoint_index": None,
+                "using_rtsp": False,
+                "source_label": f"local camera [{fallback_index}]",
+            }
+        print(f"{prefix} Local camera fallback (index {fallback_index}) unavailable.")
+
+    return None
+
+
 # ── Per-camera worker ─────────────────────────────────────────────────────────
 def _camera_worker(
     cam_cfg: dict,
@@ -414,6 +479,7 @@ def _camera_worker(
     manual_save_event: threading.Event,
     preview_frames: dict[str, np.ndarray | None],
     preview_lock: threading.Lock,
+    initial_probe: dict | None = None,
 ) -> None:
     cam_id = cam_cfg["id"]
     cam_name = cam_cfg["name"]
@@ -425,9 +491,15 @@ def _camera_worker(
     cap: cv2.VideoCapture | None = None
     endpoint_index: int | None = None
     using_rtsp = False
+    source_label = ""
 
     # ── Initial connection ────────────────────────────────────────────────────
-    if endpoints:
+    if initial_probe is not None:
+        cap = initial_probe["cap"]
+        endpoint_index = initial_probe["endpoint_index"]
+        using_rtsp = initial_probe["using_rtsp"]
+        source_label = initial_probe["source_label"]
+    elif endpoints:
         print(
             f"{prefix} Connecting to {cam_name} "
             f"({len(endpoints)} endpoint(s)) …"
@@ -449,9 +521,9 @@ def _camera_worker(
         else:
             print(
                 f"{prefix} {cam_name} unreachable after "
-                f"{config.TAPO_MAX_CONNECT_TRIES} rounds — will keep retrying RTSP …"
+                f"{config.TAPO_MAX_CONNECT_TRIES} rounds — skipping."
             )
-            using_rtsp = True
+            return
     elif fallback_index is not None:
         print(
             f"{prefix} No RTSP endpoint configured for {cam_name} — using local camera "
@@ -461,7 +533,7 @@ def _camera_worker(
         print(f"{prefix} No RTSP endpoint configured for {cam_name}. Skipping.")
         return
 
-    if not using_rtsp and fallback_index is not None:
+    if cap is None and not using_rtsp and fallback_index is not None:
         cap = _open_local_camera(fallback_index)
         if cap is None:
             print(
@@ -473,11 +545,12 @@ def _camera_worker(
     if cap is not None:
         actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        source_label = (
-            f"{cam_name} RTSP ({endpoints[endpoint_index][0]})"
-            if using_rtsp and endpoint_index is not None
-            else f"local camera [{fallback_index}]"
-        )
+        if not source_label:
+            source_label = (
+                f"{cam_name} RTSP ({endpoints[endpoint_index][0]})"
+                if using_rtsp and endpoint_index is not None
+                else f"local camera [{fallback_index}]"
+            )
         print(f"{prefix} {source_label} — {actual_w}×{actual_h} @ {config.VIDEO_FPS} fps")
 
     _record_loop(
@@ -613,23 +686,73 @@ def run(
 ) -> None:
     cameras = config.get_camera_configs()
     if not cameras:
-        print("[camera] No cameras configured.")
+        print("[camera] No cameras configured — continuing sensor monitoring without video.")
         return
+
+    # Probe all configured cameras concurrently so startup only runs available ones.
+    probe_results: list[dict | None] = [None] * len(cameras)
+    probe_threads: list[threading.Thread] = []
+
+    def _run_probe(idx: int, cfg: dict) -> None:
+        probe_results[idx] = _probe_camera(cfg, stop_event)
+
+    for idx, cam_cfg in enumerate(cameras):
+        pt = threading.Thread(
+            target=_run_probe,
+            args=(idx, cam_cfg),
+            name=f"camera-probe-{cam_cfg['id']}",
+            daemon=True,
+        )
+        probe_threads.append(pt)
+        pt.start()
+
+    for pt in probe_threads:
+        pt.join()
+
+    available = [res for res in probe_results if res is not None]
+    unavailable = [
+        cameras[idx]["name"]
+        for idx, res in enumerate(probe_results)
+        if res is None
+    ]
+
+    if stop_event.is_set():
+        for res in available:
+            res["cap"].release()
+        return
+
+    if not available:
+        names = ", ".join(unavailable) if unavailable else "none"
+        print(
+            f"[camera] No cameras available ({names} not connected) — "
+            "continuing sensor monitoring without video."
+        )
+        return
+
+    avail_summary = ", ".join(res["source_label"] for res in available)
+    if unavailable:
+        print(
+            f"[camera] Available: {avail_summary} | "
+            f"Not connected (skipped): {', '.join(unavailable)}"
+        )
+    else:
+        print(f"[camera] Available: {avail_summary}")
 
     preview_lock = threading.Lock()
     preview_frames: dict[str, np.ndarray | None] = {
-        cam["window_title"]: None for cam in cameras
+        res["cam_cfg"]["window_title"]: None for res in available
     }
     shown_windows: set[str] = set()
     manual_save_events: list[threading.Event] = []
     workers: list[threading.Thread] = []
 
-    for cam_cfg in cameras:
+    for res in available:
+        cam_cfg = res["cam_cfg"]
         manual_evt = threading.Event()
         manual_save_events.append(manual_evt)
         t = threading.Thread(
             target=_camera_worker,
-            args=(cam_cfg, stop_event, manual_evt, preview_frames, preview_lock),
+            args=(cam_cfg, stop_event, manual_evt, preview_frames, preview_lock, res),
             name=f"camera-{cam_cfg['id']}",
             daemon=True,
         )

@@ -42,6 +42,7 @@ class ESP32CollectorTests(unittest.TestCase):
         database.init()
         collector._live_by_node.clear()
         collector._last_seen_by_node.clear()
+        collector._missing_counts.clear()
 
     def tearDown(self):
         if database._conn is not None:
@@ -308,6 +309,60 @@ class ESP32CollectorTests(unittest.TestCase):
         self.assertGreater(moderate, clean_air)
         self.assertGreater(high, moderate)
         self.assertEqual(config.adc_to_ppm(1023), round(config.MQ137_MAX_PPM, 2))
+
+    def test_http_loop_handles_port_bind_permission_error(self):
+        stop_event = threading.Event()
+        with patch.object(
+            collector,
+            "create_http_server",
+            side_effect=PermissionError(10013, "Access denied"),
+        ):
+            collector._http_loop(stop_event)
+        self.assertIsNone(collector._http_stop_event)
+
+    def test_disconnected_sensor_clears_after_consecutive_missing_readings(self):
+        collector._process({
+            "node_id": "Pen1_Down_3",
+            "temperature": 28.5,
+            "humidity": 60.0,
+            "mq135_raw": 120,
+            "sound_rms": 300,
+            "warming": 0,
+        })
+        snap = collector.get_all_live()["Pen1_Down_3"]
+        self.assertEqual(snap["temperature"], 28.5)
+        self.assertEqual(snap["humidity"], 60.0)
+
+        # Single transient miss keeps the last good reading; 3 consecutive misses clear it.
+        for expected_temp in (28.5, 28.5, None):
+            collector._process({
+                "node_id": "Pen1_Down_3",
+                "temperature": None,
+                "humidity": None,
+                "mq135_raw": 120,
+                "sound_rms": 300,
+                "warming": 0,
+            })
+            snap = collector.get_all_live()["Pen1_Down_3"]
+            self.assertEqual(snap["temperature"], expected_temp)
+        self.assertIsNone(snap["humidity"])
+        self.assertFalse(snap["stale"])
+
+    def test_sound_db_payload_without_sound_rms_is_ingested(self):
+        collector._process({
+            "node_id": "Pen2_Middle_5",
+            "temperature": 32.0,
+            "humidity": 70.0,
+            "mq135_raw": 100,
+            "sound_db": 45.6,
+            "warming": 1,
+        })
+        snap = collector.get_all_live()["Pen2_Middle_5"]
+        self.assertEqual(snap["sound_db"], 45.6)
+        self.assertIsNone(snap["sound_raw"])
+        unsynced = database.get_unsynced()
+        self.assertEqual(len(unsynced), 1)
+        self.assertEqual(unsynced[0]["sound_db"], 45.6)
 
 
 if __name__ == "__main__":

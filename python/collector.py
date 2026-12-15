@@ -51,6 +51,14 @@ def _empty_snapshot(node_id: str = "default") -> dict:
 _live: dict = _empty_snapshot("default")
 _live_by_node: dict[str, dict] = {}
 _last_seen_by_node: dict[str, float] = {}
+_missing_counts: dict[str, dict[str, int]] = {}
+_SENSOR_DISCONNECT_MISSES = 3
+_SENSOR_FIELDS = (
+    ("temperature", "temp_status", None),
+    ("humidity", "hum_status", None),
+    ("ammonia_ppm", "ammonia_status", "ammonia_raw"),
+    ("sound_db", "sound_status", "sound_raw"),
+)
 
 
 def get_live() -> dict:
@@ -103,6 +111,26 @@ def _merge_snapshot(target: dict, kwargs: dict) -> None:
             target[key] = value
 
 
+def _apply_sensor_disconnects(node_id: str, snap: dict, kwargs: dict) -> None:
+    """Clear a cached sensor reading after consecutive missing readings."""
+    counts = _missing_counts.setdefault(node_id, {})
+    for val_key, status_key, raw_key in _SENSOR_FIELDS:
+        if val_key not in kwargs:
+            continue
+        val = kwargs.get(val_key)
+        raw = kwargs.get(raw_key) if raw_key else None
+        connected = val is not None and (raw_key is None or raw is None or raw > 0)
+        if connected:
+            counts[val_key] = 0
+        else:
+            counts[val_key] = counts.get(val_key, 0) + 1
+            if counts[val_key] >= _SENSOR_DISCONNECT_MISSES:
+                snap[val_key] = None
+                snap[status_key] = config.STATUS_NORMAL
+                if raw_key:
+                    snap[raw_key] = None
+
+
 def _update_live(node_id: str = "default", **kwargs) -> None:
     """Merge kwargs into the global _live snapshot and per-node snapshot."""
     global _live_version
@@ -111,6 +139,7 @@ def _update_live(node_id: str = "default", **kwargs) -> None:
         _merge_snapshot(_live, {"node_id": node_id, **kwargs})
         node_snap = _live_by_node.setdefault(node_id, _empty_snapshot(node_id))
         _merge_snapshot(node_snap, {"node_id": node_id, **kwargs})
+        _apply_sensor_disconnects(node_id, node_snap, kwargs)
         _last_seen_by_node[node_id] = now_mono
         _live_version += 1
         _live_cond.notify_all()
@@ -426,20 +455,35 @@ class _ESP32RequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "settings": candidate})
 
 
+class _ESP32HTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that avoids unsafe SO_REUSEADDR semantics on Windows."""
+
+    allow_reuse_address = not config.IS_WINDOWS
+
+
 def create_http_server(
     host: str | None = None, port: int | None = None
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer for ESP32 POST ingestion."""
     bind_host = config.ESP32_HTTP_HOST if host is None else host
     bind_port = config.ESP32_HTTP_PORT if port is None else port
-    ThreadingHTTPServer.allow_reuse_address = True
-    return ThreadingHTTPServer((bind_host, bind_port), _ESP32RequestHandler)
+    return _ESP32HTTPServer((bind_host, bind_port), _ESP32RequestHandler)
 
 
 def _http_loop(stop_event: threading.Event) -> None:
     global _http_stop_event
     _http_stop_event = stop_event
-    server = create_http_server()
+    try:
+        server = create_http_server()
+    except OSError as exc:
+        _http_stop_event = None
+        print(
+            f"[collector] ERROR: Cannot bind HTTP server on "
+            f"{config.ESP32_HTTP_HOST}:{config.ESP32_HTTP_PORT} ({exc}). "
+            "Port may already be in use or blocked by another service. "
+            "Update ESP32_HTTP_PORT in .env (then run sync_esp32.bat) or free the port."
+        )
+        return
     host, port = server.server_address[:2]
     print(
         f"[collector] ESP32 HTTP receiver listening on http://{host}:{port}/api/readings "
@@ -564,6 +608,20 @@ def _process(payload: dict) -> None:
     gas_detected = ammonia_ppm is not None
     sound_detected = sound_db is not None and (sound_raw is None or sound_raw > 0)
     if not (dht_detected or gas_detected or sound_detected):
+        _update_live(
+            node_id        = node_id,
+            temperature    = None,
+            humidity       = None,
+            ammonia_ppm    = None,
+            ammonia_raw    = ammonia_raw,
+            sound_db       = None,
+            sound_raw      = sound_raw,
+            temp_status    = config.STATUS_NORMAL,
+            hum_status     = config.STATUS_NORMAL,
+            ammonia_status = config.STATUS_NORMAL,
+            sound_status   = config.STATUS_NORMAL,
+            recorded_at    = recorded_at,
+        )
         print(
             f"[collector:{node_id}] {recorded_at[11:19]} "
             "No sensor detected — skipping DB insert and Supabase upload."

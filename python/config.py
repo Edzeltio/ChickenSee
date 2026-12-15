@@ -237,6 +237,9 @@ TAPO_RTSP_URL: str = TAPO_LOCAL_RTSP_URL or _build_rtsp_url(
     TAPO_IP, TAPO_LOCAL_PORT
 )
 
+# [CONFIG] Seconds to wait when checking if an RTSP camera is reachable.
+RTSP_PROBE_TIMEOUT_S: float = float(os.environ.get("RTSP_PROBE_TIMEOUT_S", "2.0"))
+
 # [CONFIG] Seconds to wait between each RTSP connection attempt.
 TAPO_RECONNECT_DELAY_S: float = 5.0
 
@@ -244,8 +247,13 @@ TAPO_RECONNECT_DELAY_S: float = 5.0
 TAPO_MAX_CONNECT_TRIES: int = 5
 
 # [CONFIG] Local camera index to fall back to when Tapo is unreachable.
-#   0 = first USB/built-in camera, 1 = second, etc.
-TAPO_FALLBACK_CAMERA_INDEX: int = int(os.environ.get("TAPO_FALLBACK_CAMERA_INDEX", "0"))
+#   0 = first USB/built-in camera, 1 = second, etc. Leave blank or -1 to disable.
+_raw_fallback_index = os.environ.get("TAPO_FALLBACK_CAMERA_INDEX", "0").strip()
+TAPO_FALLBACK_CAMERA_INDEX: int | None = (
+    int(_raw_fallback_index)
+    if _raw_fallback_index and int(_raw_fallback_index) >= 0
+    else None
+)
 
 # [CONFIG] Show a live preview window while recording.
 # Set SHOW_PREVIEW=false for a mini PC running without a desktop session.

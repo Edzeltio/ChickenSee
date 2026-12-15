@@ -268,6 +268,94 @@ class MultiCameraRecordingTests(unittest.TestCase):
         self.assertTrue((v380_dirs[0] / "video.mp4").exists())
         self.assertTrue(all(c.released for c in fake_caps.values()))
 
+    def test_only_available_camera_runs_when_other_is_disconnected(self):
+        stop_event = threading.Event()
+        v380_cap = _FakeCapture(color=(30, 20, 10))
+
+        def fake_open_rtsp(url):
+            return v380_cap if url == "rtsp://v380" else None
+
+        cameras = [
+            {
+                "id": "tapo",
+                "name": "Tapo C530WS",
+                "window_title": "Sensor Feed - Tapo C530WS",
+                "endpoints": [("local", "rtsp://tapo")],
+                "fallback_index": None,
+            },
+            {
+                "id": "v380",
+                "name": "V380",
+                "window_title": "Sensor Feed - V380",
+                "endpoints": [("local", "rtsp://v380")],
+                "fallback_index": None,
+            },
+        ]
+
+        def stop_soon():
+            for _ in range(50):
+                if v380_cap.reads >= 2:
+                    break
+                threading.Event().wait(0.05)
+            stop_event.set()
+
+        stopper = threading.Thread(target=stop_soon, daemon=True)
+        stopper.start()
+
+        with (
+            patch.object(config, "SHOW_PREVIEW", False),
+            patch.object(config, "VIDEO_FPS", 20.0),
+            patch.object(config, "get_camera_configs", return_value=cameras),
+            patch.object(camera, "_open_rtsp", side_effect=fake_open_rtsp),
+            patch.object(camera, "_in_recording_window", return_value=True),
+            patch.object(
+                camera,
+                "_draw_overlay",
+                side_effect=lambda frame, _data, _elapsed=0, camera_name=None, nodes=None: frame,
+            ),
+        ):
+            camera.run(stop_event)
+
+        stopper.join(timeout=2)
+        self.assertEqual(list((Path(self.temp.name) / "tapo").glob("rec_*")), [])
+        v380_dirs = list((Path(self.temp.name) / "v380").glob("rec_*"))
+        self.assertEqual(len(v380_dirs), 1)
+        self.assertTrue((v380_dirs[0] / "video.mp4").exists())
+        self.assertTrue(v380_cap.released)
+
+    def test_no_cameras_available_exits_cleanly_without_stopping_monitoring(self):
+        stop_event = threading.Event()
+        cameras = [
+            {
+                "id": "tapo",
+                "name": "Tapo C530WS",
+                "window_title": "Sensor Feed - Tapo C530WS",
+                "endpoints": [("local", "rtsp://tapo")],
+                "fallback_index": 0,
+            },
+            {
+                "id": "v380",
+                "name": "V380",
+                "window_title": "Sensor Feed - V380",
+                "endpoints": [("local", "rtsp://v380")],
+                "fallback_index": None,
+            },
+        ]
+
+        with (
+            patch.object(config, "SHOW_PREVIEW", False),
+            patch.object(config, "get_camera_configs", return_value=cameras),
+            patch.object(camera, "_open_rtsp", return_value=None),
+            patch.object(camera, "_open_local_camera", return_value=None),
+        ):
+            camera.run(stop_event)
+
+        self.assertFalse(stop_event.is_set())
+
+    def test_is_rtsp_reachable_returns_false_on_socket_error(self):
+        with patch("camera.socket.create_connection", side_effect=OSError("unreachable")):
+            self.assertFalse(camera._is_rtsp_reachable("rtsp://192.168.1.100:554/stream1", timeout=0.1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -201,6 +201,12 @@
       letter-spacing: -0.01em;
     }
 
+    .metric-value.disconnected {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
     .metric-tag {
       font-size: 0.66rem;
       font-weight: 700;
@@ -590,9 +596,9 @@
     }
 
     function fmt(val, unit, decimals) {
-      if (val === null || val === undefined) return "N/A";
+      if (val === null || val === undefined) return "Not connected";
       const num = Number(val);
-      if (Number.isNaN(num)) return "N/A";
+      if (Number.isNaN(num)) return "Not connected";
       return `${decimals ? num.toFixed(decimals) : Math.round(num)}${unit}`;
     }
 
@@ -606,26 +612,39 @@
       return `Updated ${mins}m ${diffSec % 60}s ago`;
     }
 
-    function metricTile(label, value, statusCode, hasValue) {
+    function metricTile(label, value, statusCode, connected) {
       const st = STATUS_MAP[statusCode] || STATUS_MAP[0];
-      const tag = hasValue
+      const tag = connected
         ? `<span class="metric-tag ${st.cls}">${st.label}</span>`
         : "";
+      const valCls = connected ? "metric-value" : "metric-value disconnected";
+      const displayVal = connected ? value : "Not connected";
       return `
         <div class="metric">
           <div class="metric-label"><span>${label}</span>${tag}</div>
-          <div class="metric-value">${value}</div>
+          <div class="${valCls}">${displayVal}</div>
         </div>
       `;
     }
 
     function renderCard(nodeId, snap) {
       const offline = Boolean(snap.stale);
+      const tempConnected = snap.temperature !== null && snap.temperature !== undefined;
+      const humConnected = snap.humidity !== null && snap.humidity !== undefined;
+      const ammoniaConnected =
+        snap.ammonia_ppm !== null &&
+        snap.ammonia_ppm !== undefined &&
+        (snap.ammonia_raw === null || snap.ammonia_raw === undefined || Number(snap.ammonia_raw) > 0);
+      const soundConnected =
+        snap.sound_db !== null &&
+        snap.sound_db !== undefined &&
+        (snap.sound_raw === null || snap.sound_raw === undefined || Number(snap.sound_raw) > 0);
+
       const worst = Math.max(
-        snap.temp_status || 0,
-        snap.hum_status || 0,
-        snap.ammonia_status || 0,
-        snap.sound_status || 0
+        tempConnected ? (snap.temp_status || 0) : 0,
+        humConnected ? (snap.hum_status || 0) : 0,
+        ammoniaConnected ? (snap.ammonia_status || 0) : 0,
+        soundConnected ? (snap.sound_status || 0) : 0
       );
 
       let cardCls = "card";
@@ -635,9 +654,8 @@
       if (offline) {
         cardCls += " offline";
       } else {
-        const st = STATUS_MAP[worst] || STATUS_MAP[0];
-        badgeCls = st.cls;
-        badgeText = worst === 0 ? "ACTIVE" : st.label;
+        badgeCls = "ok";
+        badgeText = "ACTIVE";
         if (worst === 1) cardCls += " status-warn";
         if (worst === 2) cardCls += " status-crit";
       }
@@ -656,10 +674,10 @@
             </div>
           </div>
           <div class="metrics">
-            ${metricTile("Temperature", fmt(snap.temperature, " °C", 1), snap.temp_status, snap.temperature !== null)}
-            ${metricTile("Humidity",    fmt(snap.humidity,    " %",   0), snap.hum_status,  snap.humidity !== null)}
-            ${metricTile("Ammonia",     fmt(snap.ammonia_ppm, " ppm", 1), snap.ammonia_status, snap.ammonia_ppm !== null)}
-            ${metricTile("Sound",       fmt(snap.sound_db,    " dB",  1), snap.sound_status,   snap.sound_db !== null)}
+            ${metricTile("Temperature", fmt(snap.temperature, " °C", 1), snap.temp_status, tempConnected)}
+            ${metricTile("Humidity",    fmt(snap.humidity,    " %",   0), snap.hum_status,  humConnected)}
+            ${metricTile("Ammonia",     fmt(snap.ammonia_ppm, " ppm", 1), snap.ammonia_status, ammoniaConnected)}
+            ${metricTile("Sound",       fmt(snap.sound_db,    " dB",  1), snap.sound_status,   soundConnected)}
           </div>
           <div class="card-footer">
             <span>${escapeHtml(fmtLastSeen(snap.recorded_at))}</span>
