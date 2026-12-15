@@ -253,8 +253,11 @@
     }
 
     .btn:hover { background: #293548; border-color: #475569; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
     .btn.primary:hover { background: #1d4ed8; }
+    .btn.warn-btn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
+    .btn.warn-btn:hover { background: rgba(245, 158, 11, 0.28); }
 
     .modal-backdrop {
       display: none;
@@ -322,6 +325,8 @@
     }
 
     .field input[type="number"],
+    .field input[type="text"],
+    .field input[type="password"],
     .field select {
       background: var(--surface-alt);
       border: 1px solid var(--border);
@@ -329,6 +334,7 @@
       color: var(--text);
       padding: 8px 10px;
       font-size: 0.88rem;
+      width: 100%;
     }
 
     .check-row {
@@ -436,6 +442,108 @@
       font-size: 0.8rem;
       color: var(--muted);
     }
+
+    .wifi-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .wifi-row select,
+    .wifi-row input {
+      flex: 1 1 200px;
+    }
+
+    .wifi-board-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      line-height: 1.5;
+      display: none;
+    }
+
+    .wifi-board-box.show { display: block; }
+
+    .wifi-list {
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-alt);
+      margin-top: 8px;
+    }
+
+    .wifi-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+      cursor: pointer;
+      transition: background 0.12s ease;
+      font-size: 0.86rem;
+    }
+
+    .wifi-item:last-child { border-bottom: none; }
+    .wifi-item:hover { background: #223047; }
+    .wifi-item.selected { background: rgba(37, 99, 235, 0.22); }
+
+    .wifi-item-name {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .wifi-item-meta {
+      font-size: 0.74rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .wifi-empty {
+      padding: 14px 12px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .wifi-pending-box {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(37, 99, 235, 0.16);
+      border: 1px solid rgba(59, 130, 246, 0.45);
+      font-size: 0.8rem;
+      color: #dbeafe;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .wifi-pending-box.show { display: flex; }
+
+    .wifi-note {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(148, 163, 184, 0.08);
+      border: 1px solid rgba(51, 65, 85, 0.8);
+      font-size: 0.77rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
   </style>
 </head>
 <body>
@@ -451,6 +559,7 @@
           <span id="activeCount">0 / 0 Active</span>
         </div>
         <div class="pill" id="clock">--:--:--</div>
+        <button class="btn" id="openWifiBtn" type="button">&#128246; Wi-Fi Setup</button>
         <button class="btn" id="openSettingsBtn" type="button">&#9881; Settings</button>
       </div>
     </header>
@@ -576,6 +685,87 @@
           <button class="btn primary" type="submit">Save &amp; Apply</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Wi-Fi Setup Modal -->
+  <div id="wifiBackdrop" class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wifiTitle">
+      <div class="modal-header">
+        <h2 id="wifiTitle">ESP32 Wi-Fi Setup</h2>
+        <button class="btn" id="closeWifiBtn" type="button">Close</button>
+      </div>
+
+      <div id="wifiMsg" class="modal-msg"></div>
+
+      <div id="wifiPendingBox" class="wifi-pending-box">
+        <div id="wifiPendingText"></div>
+        <button class="btn" id="clearPendingWifiBtn" type="button" style="padding:4px 10px; font-size:0.74rem;">Cancel Push</button>
+      </div>
+
+      <div class="settings-group">
+        <h3>1. USB-Connected ESP32 (Optional)</h3>
+        <div class="wifi-row">
+          <select id="wifiPortSelect" aria-label="ESP32 COM Port"></select>
+          <button class="btn" id="refreshPortsBtn" type="button">Refresh Ports</button>
+          <button class="btn" id="checkBoardBtn" type="button">Check Board</button>
+        </div>
+        <div id="wifiBoardBox" class="wifi-board-box"></div>
+      </div>
+
+      <div class="settings-group">
+        <div class="scope-bar" style="margin-bottom:6px;">
+          <h3 style="margin-bottom:0;">2. Available Wi-Fi Networks</h3>
+          <div class="wifi-row">
+            <button class="btn" id="scanEsp32Btn" type="button" style="padding:5px 11px; font-size:0.76rem;">Scan via ESP32 (2.4 GHz)</button>
+            <button class="btn" id="scanPcBtn" type="button" style="padding:5px 11px; font-size:0.76rem;">Scan via PC Wi-Fi</button>
+          </div>
+        </div>
+        <div id="wifiNetworkList" class="wifi-list">
+          <div class="wifi-empty">Click a Scan button to list nearby Wi-Fi networks.</div>
+        </div>
+      </div>
+
+      <form id="wifiForm">
+        <div class="settings-group" style="margin-bottom:14px;">
+          <h3>3. Wi-Fi Credentials &amp; OptiPlex Server</h3>
+          <div class="form-grid">
+            <div class="field">
+              <label for="wifiSsid">Wi-Fi Name (SSID)</label>
+              <input id="wifiSsid" type="text" placeholder="Click a network above or type SSID" required autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="wifiPassword">Wi-Fi Password</label>
+              <div class="wifi-row" style="gap:6px;">
+                <input id="wifiPassword" type="password" placeholder="Leave blank if open network" autocomplete="off" />
+                <button class="btn" id="toggleWifiPassBtn" type="button" style="padding:7px 10px; font-size:0.76rem;">Show</button>
+              </div>
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label for="wifiServerUrl">OptiPlex Server URL (ESP32 POST target)</label>
+            <input id="wifiServerUrl" type="text" placeholder="http://192.168.1.50:8080/api/readings" autocomplete="off" />
+          </div>
+          <div class="check-row" style="margin-top:10px;">
+            <label class="check-item">
+              <input id="wifiSaveEnv" type="checkbox" checked />
+              Also update <code>.env</code> &amp; <code>esp32_secrets.h</code>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-actions" style="justify-content:space-between; flex-wrap:wrap;">
+          <button class="btn" id="resetBoardWifiBtn" type="button" style="font-size:0.76rem;">Reset Board NVS</button>
+          <div class="wifi-row">
+            <button class="btn warn-btn" id="pushOnlineWifiBtn" type="button">Push to Online Nodes</button>
+            <button class="btn primary" id="provisionUsbBtn" type="submit">Send to USB ESP32</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="wifi-note">
+        <strong>Wireless Captive Portal Fallback:</strong> If an already-mounted ESP32 loses Wi-Fi for 30s, it automatically starts a setup hotspot named <code>ChickenSee-&lt;NODE_ID&gt;</code>. Connect with your phone and open <code>http://192.168.4.1</code> to pick a 2.4 GHz network without USB.
+      </div>
     </div>
   </div>
 
@@ -969,6 +1159,396 @@
         setTimeout(closeSettings, 900);
       } catch (_err) {
         showSettingsMsg("Network error while saving settings.", "err");
+      }
+    });
+
+    // ── Wi-Fi Setup modal logic (USB Serial + PC Scan + Online OTA Push) ─────
+    const wifiBackdrop = document.getElementById("wifiBackdrop");
+    const wifiMsgEl = document.getElementById("wifiMsg");
+    const wifiPortSelect = document.getElementById("wifiPortSelect");
+    const wifiBoardBox = document.getElementById("wifiBoardBox");
+    const wifiNetworkList = document.getElementById("wifiNetworkList");
+    const wifiSsidInput = document.getElementById("wifiSsid");
+    const wifiPassInput = document.getElementById("wifiPassword");
+    const wifiServerInput = document.getElementById("wifiServerUrl");
+    const wifiSaveEnvInput = document.getElementById("wifiSaveEnv");
+    const wifiPendingBox = document.getElementById("wifiPendingBox");
+    const wifiPendingText = document.getElementById("wifiPendingText");
+    const scanEsp32Btn = document.getElementById("scanEsp32Btn");
+    const scanPcBtn = document.getElementById("scanPcBtn");
+    const provisionUsbBtn = document.getElementById("provisionUsbBtn");
+    const pushOnlineWifiBtn = document.getElementById("pushOnlineWifiBtn");
+    const checkBoardBtn = document.getElementById("checkBoardBtn");
+    const resetBoardWifiBtn = document.getElementById("resetBoardWifiBtn");
+
+    let wifiNetworksCache = [];
+
+    function showWifiMsg(text, kind) {
+      wifiMsgEl.textContent = text;
+      wifiMsgEl.className = kind ? `modal-msg ${kind}` : "modal-msg";
+    }
+
+    function renderPendingBanner(pending) {
+      if (!pending) {
+        wifiPendingBox.classList.remove("show");
+        wifiPendingText.textContent = "";
+        return;
+      }
+      const delivered = (pending.delivered_to || []).length;
+      const deliveredNames = delivered ? ` (${pending.delivered_to.join(", ")})` : "";
+      wifiPendingText.innerHTML =
+        `<strong>Online Wi-Fi push active:</strong> switching online nodes to ` +
+        `<strong>${escapeHtml(pending.ssid)}</strong> &bull; Delivered to ${delivered} node(s)${escapeHtml(deliveredNames)}.`;
+      wifiPendingBox.classList.add("show");
+    }
+
+    function renderBoardStatus(st) {
+      if (!st) {
+        wifiBoardBox.classList.remove("show");
+        return;
+      }
+      const connBadge = st.connected
+        ? `<span class="badge ok"><span class="dot online"></span>CONNECTED</span>`
+        : `<span class="badge crit"><span class="dot error"></span>OFFLINE</span>`;
+      const extra = st.connected
+        ? `IP: <strong>${escapeHtml(st.ip || "")}</strong> &bull; Signal: ${escapeHtml(st.rssi)} dBm`
+        : `Reason: <strong>${escapeHtml(st.reason_text || "Disconnected")}</strong>`;
+      const apNote = st.ap_mode
+        ? `<br>Captive Portal AP active: <code>${escapeHtml(st.ap_ssid || "ChickenSee")}</code> (http://192.168.4.1)`
+        : "";
+      wifiBoardBox.innerHTML =
+        `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">` +
+        `<strong>${escapeHtml(st.node_id || "ESP32")}</strong>${connBadge}</div>` +
+        `Saved SSID: <strong>${escapeHtml(st.ssid || "(none)")}</strong> &bull; ${extra}<br>` +
+        `Server: <code>${escapeHtml(st.server_url || "")}</code>${apNote}`;
+      wifiBoardBox.classList.add("show");
+      if (st.server_url && !wifiServerInput.value.trim()) {
+        wifiServerInput.value = st.server_url;
+      }
+    }
+
+    function signalLabel(rssi) {
+      const val = Number(rssi);
+      if (Number.isNaN(val)) return "";
+      if (val >= -55) return "Excellent";
+      if (val >= -67) return "Good";
+      if (val >= -78) return "Fair";
+      return "Weak";
+    }
+
+    function renderWifiNetworks(networks, sourceLabel) {
+      wifiNetworksCache = networks || [];
+      const selectedSsid = wifiSsidInput.value.trim();
+      if (!wifiNetworksCache.length) {
+        wifiNetworkList.innerHTML = `<div class="wifi-empty">No Wi-Fi networks found (${escapeHtml(sourceLabel)}). Try refreshing.</div>`;
+        return;
+      }
+      wifiNetworkList.innerHTML = wifiNetworksCache.map((n, idx) => {
+        const selCls = n.ssid === selectedSsid ? "selected" : "";
+        let warnTag = "";
+        if (n.is_5ghz_only) {
+          warnTag = `<span class="metric-tag crit">5 GHz only</span>`;
+        } else if (n.wpa3_only) {
+          warnTag = `<span class="metric-tag warn">WPA3 only</span>`;
+        } else if (n.open) {
+          warnTag = `<span class="metric-tag ok">Open</span>`;
+        }
+        const chText = n.ch ? `ch${n.ch}` : "";
+        const sigText = `${signalLabel(n.rssi)} (${n.rssi} dBm)`;
+        const meta = [n.auth, chText, sigText].filter(Boolean).join(" • ");
+        return `
+          <div class="wifi-item ${selCls}" data-idx="${idx}">
+            <div class="wifi-item-name">
+              <span>${escapeHtml(n.ssid)}</span>
+              ${warnTag}
+            </div>
+            <div class="wifi-item-meta">${escapeHtml(meta)}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    wifiNetworkList.addEventListener("click", (e) => {
+      const row = e.target.closest(".wifi-item[data-idx]");
+      if (!row) return;
+      const item = wifiNetworksCache[Number(row.dataset.idx)];
+      if (!item) return;
+      wifiSsidInput.value = item.ssid;
+      wifiNetworkList.querySelectorAll(".wifi-item").forEach(el => el.classList.remove("selected"));
+      row.classList.add("selected");
+      if (item.is_5ghz_only) {
+        showWifiMsg(`Warning: "${item.ssid}" was only seen on 5 GHz. ESP32 requires a 2.4 GHz network.`, "err");
+      } else if (item.wpa3_only) {
+        showWifiMsg(`Warning: "${item.ssid}" appears to be WPA3-only. ESP32 requires WPA2 or WPA2/WPA3 compatibility mode.`, "err");
+      } else {
+        showWifiMsg("", "");
+      }
+      if (!item.open) {
+        wifiPassInput.focus();
+      }
+    });
+
+    async function loadWifiInfo(preservePort = true) {
+      const prevPort = preservePort ? wifiPortSelect.value : "";
+      try {
+        const res = await fetch("/api/wifi/info", { cache: "no-store" });
+        const data = await res.json();
+        const ports = data.ports || [];
+        if (!ports.length) {
+          wifiPortSelect.innerHTML = `<option value="">No USB COM ports detected</option>`;
+        } else {
+          wifiPortSelect.innerHTML = ports.map(p => {
+            const label = p.is_esp32 ? `${p.device} — ${p.description} (ESP32)` : `${p.device} — ${p.description}`;
+            return `<option value="${escapeHtml(p.device)}">${escapeHtml(label)}</option>`;
+          }).join("");
+          if (prevPort && ports.some(p => p.device === prevPort)) {
+            wifiPortSelect.value = prevPort;
+          } else {
+            const espPort = ports.find(p => p.is_esp32);
+            wifiPortSelect.value = espPort ? espPort.device : ports[0].device;
+          }
+        }
+        if (data.default_server_url && !wifiServerInput.value.trim()) {
+          wifiServerInput.value = data.default_server_url;
+        }
+        if (data.current_env_ssid && !wifiSsidInput.value.trim()) {
+          wifiSsidInput.value = data.current_env_ssid;
+        }
+        renderPendingBanner(data.pending_update);
+        return data;
+      } catch (_err) {
+        showWifiMsg("Could not load Wi-Fi setup info from server.", "err");
+        return null;
+      }
+    }
+
+    async function runWifiScan(source) {
+      const port = wifiPortSelect.value;
+      if (source === "esp32" && !port) {
+        showWifiMsg("No COM port selected. Plug in an ESP32 via USB or click 'Scan via PC Wi-Fi'.", "err");
+        return false;
+      }
+      scanEsp32Btn.disabled = true;
+      scanPcBtn.disabled = true;
+      wifiNetworkList.innerHTML = `<div class="wifi-empty">Scanning nearby Wi-Fi networks (${source === "esp32" ? escapeHtml(port) : "PC Wi-Fi"})…</div>`;
+      try {
+        const qs = source === "esp32"
+          ? `source=esp32&port=${encodeURIComponent(port)}`
+          : "source=pc";
+        const res = await fetch(`/api/wifi/scan?${qs}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          wifiNetworkList.innerHTML = `<div class="wifi-empty">${escapeHtml(data.error || "Wi-Fi scan failed.")}</div>`;
+          showWifiMsg(data.error || "Wi-Fi scan failed.", "err");
+          return false;
+        }
+        showWifiMsg("", "");
+        renderWifiNetworks(data.networks || [], source === "esp32" ? `ESP32 ${port}` : "PC Wi-Fi");
+        return true;
+      } catch (_err) {
+        wifiNetworkList.innerHTML = `<div class="wifi-empty">Network error while scanning Wi-Fi.</div>`;
+        showWifiMsg("Network error while scanning Wi-Fi.", "err");
+        return false;
+      } finally {
+        scanEsp32Btn.disabled = false;
+        scanPcBtn.disabled = false;
+      }
+    }
+
+    async function checkBoardStatus() {
+      const port = wifiPortSelect.value;
+      if (!port) {
+        showWifiMsg("Select a COM port first.", "err");
+        return;
+      }
+      checkBoardBtn.disabled = true;
+      showWifiMsg(`Querying ESP32 on ${port}…`, "ok");
+      try {
+        const res = await fetch(`/api/wifi/status?port=${encodeURIComponent(port)}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showWifiMsg(data.error || "Could not read board status.", "err");
+          return;
+        }
+        renderBoardStatus(data.status);
+        showWifiMsg("", "");
+      } catch (_err) {
+        showWifiMsg("Network error while checking ESP32 board.", "err");
+      } finally {
+        checkBoardBtn.disabled = false;
+      }
+    }
+
+    async function openWifiModal() {
+      showWifiMsg("", "");
+      wifiBoardBox.classList.remove("show");
+      wifiBackdrop.classList.add("open");
+      const info = await loadWifiInfo(false);
+      // Automatically populate available Wi-Fi networks when opened.
+      const pcOk = await runWifiScan("pc");
+      if (!pcOk && info && info.ports && info.ports.length && wifiPortSelect.value) {
+        await runWifiScan("esp32");
+      }
+    }
+
+    function closeWifiModal() {
+      wifiBackdrop.classList.remove("open");
+    }
+
+    document.getElementById("openWifiBtn").addEventListener("click", openWifiModal);
+    document.getElementById("closeWifiBtn").addEventListener("click", closeWifiModal);
+    wifiBackdrop.addEventListener("click", (e) => {
+      if (e.target === wifiBackdrop) closeWifiModal();
+    });
+    document.getElementById("refreshPortsBtn").addEventListener("click", () => loadWifiInfo(true));
+    checkBoardBtn.addEventListener("click", checkBoardStatus);
+    scanEsp32Btn.addEventListener("click", () => runWifiScan("esp32"));
+    scanPcBtn.addEventListener("click", () => runWifiScan("pc"));
+
+    document.getElementById("toggleWifiPassBtn").addEventListener("click", () => {
+      const isHidden = wifiPassInput.type === "password";
+      wifiPassInput.type = isHidden ? "text" : "password";
+      document.getElementById("toggleWifiPassBtn").textContent = isHidden ? "Hide" : "Show";
+    });
+
+    document.getElementById("wifiForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const port = wifiPortSelect.value;
+      const ssid = wifiSsidInput.value.trim();
+      const password = wifiPassInput.value;
+      const serverUrl = wifiServerInput.value.trim();
+      const saveEnv = wifiSaveEnvInput.checked;
+
+      if (!ssid) {
+        showWifiMsg("Enter or select a Wi-Fi SSID first.", "err");
+        wifiSsidInput.focus();
+        return;
+      }
+      if (!port) {
+        showWifiMsg("No USB COM port selected. Plug in an ESP32 or use 'Push to Online Nodes'.", "err");
+        return;
+      }
+
+      provisionUsbBtn.disabled = true;
+      pushOnlineWifiBtn.disabled = true;
+      showWifiMsg(`Sending Wi-Fi credentials to ${port} and waiting for connection (up to 15s)…`, "ok");
+      try {
+        const res = await fetch("/api/wifi/provision", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            port,
+            ssid,
+            password,
+            server_url: serverUrl,
+            save_env: saveEnv,
+            push_online: false,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showWifiMsg(data.error || "Failed to provision ESP32.", "err");
+          return;
+        }
+        const st = data.usb && data.usb.status;
+        renderBoardStatus(st);
+        const envNote = data.env ? " (.env & esp32_secrets.h updated)" : "";
+        if (st && st.connected) {
+          showWifiMsg(`Connected! ${st.node_id} is online at ${st.ip}${envNote}.`, "ok");
+        } else if (st) {
+          showWifiMsg(`Saved to ${st.node_id}${envNote}, but Wi-Fi did not connect yet: ${st.reason_text || "offline"}.`, "err");
+        } else {
+          showWifiMsg(`Credentials sent to ${port}${envNote}.`, "ok");
+        }
+      } catch (_err) {
+        showWifiMsg("Network error while provisioning ESP32.", "err");
+      } finally {
+        provisionUsbBtn.disabled = false;
+        pushOnlineWifiBtn.disabled = false;
+      }
+    });
+
+    pushOnlineWifiBtn.addEventListener("click", async () => {
+      const ssid = wifiSsidInput.value.trim();
+      const password = wifiPassInput.value;
+      const serverUrl = wifiServerInput.value.trim();
+      const saveEnv = wifiSaveEnvInput.checked;
+
+      if (!ssid) {
+        showWifiMsg("Enter or select a Wi-Fi SSID first.", "err");
+        wifiSsidInput.focus();
+        return;
+      }
+      pushOnlineWifiBtn.disabled = true;
+      try {
+        const res = await fetch("/api/wifi/provision", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ssid,
+            password,
+            server_url: serverUrl,
+            save_env: saveEnv,
+            push_online: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showWifiMsg(data.error || "Failed to queue online Wi-Fi push.", "err");
+          return;
+        }
+        renderPendingBanner(data.pending_update);
+        const envNote = data.env ? " and updated .env" : "";
+        showWifiMsg(`Queued Wi-Fi switch to "${ssid}" for online ESP32 nodes${envNote}. They will apply it on their next reading.`, "ok");
+      } catch (_err) {
+        showWifiMsg("Network error while queuing online Wi-Fi push.", "err");
+      } finally {
+        pushOnlineWifiBtn.disabled = false;
+      }
+    });
+
+    document.getElementById("clearPendingWifiBtn").addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/wifi/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clear_pending: true }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          renderPendingBanner(null);
+          showWifiMsg("Cancelled pending online Wi-Fi push.", "ok");
+        }
+      } catch (_err) {
+        showWifiMsg("Could not cancel pending push.", "err");
+      }
+    });
+
+    resetBoardWifiBtn.addEventListener("click", async () => {
+      const port = wifiPortSelect.value;
+      if (!port) {
+        showWifiMsg("Select a COM port first.", "err");
+        return;
+      }
+      resetBoardWifiBtn.disabled = true;
+      showWifiMsg(`Resetting NVS Wi-Fi config on ${port}…`, "ok");
+      try {
+        const res = await fetch("/api/wifi/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ port }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showWifiMsg(data.error || "Failed to reset board Wi-Fi.", "err");
+          return;
+        }
+        renderBoardStatus(data.usb && data.usb.status);
+        showWifiMsg(`Cleared NVS flash on ${port}; board reverted to compile-time defaults.`, "ok");
+      } catch (_err) {
+        showWifiMsg("Network error while resetting board Wi-Fi.", "err");
+      } finally {
+        resetBoardWifiBtn.disabled = false;
       }
     });
   </script>

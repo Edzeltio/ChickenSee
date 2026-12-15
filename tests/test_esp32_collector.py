@@ -30,6 +30,7 @@ import collector  # noqa: E402
 import config  # noqa: E402
 import database  # noqa: E402
 import sync  # noqa: E402
+import wifi_manager  # noqa: E402
 
 
 class ESP32CollectorTests(unittest.TestCase):
@@ -43,6 +44,7 @@ class ESP32CollectorTests(unittest.TestCase):
         collector._live_by_node.clear()
         collector._last_seen_by_node.clear()
         collector._missing_counts.clear()
+        wifi_manager.clear_pending_wifi_update()
 
     def tearDown(self):
         if database._conn is not None:
@@ -363,6 +365,204 @@ class ESP32CollectorTests(unittest.TestCase):
         unsynced = database.get_unsynced()
         self.assertEqual(len(unsynced), 1)
         self.assertEqual(unsynced[0]["sound_db"], 45.6)
+
+    def test_windows_netsh_wifi_parser_flags_5ghz_and_wpa3(self):
+        sample = """
+SSID 1 : Farm_2.4G
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:01
+         Signal             : 82%
+         Band               : 2.4 GHz
+         Channel            : 6
+
+SSID 2 : Fast_5G_Only
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:02
+         Signal             : 95%
+         Band               : 5 GHz
+         Channel            : 149
+
+SSID 3 : Strict_WPA3
+    Network type            : Infrastructure
+    Authentication          : WPA3-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:03
+         Signal             : 70%
+         Band               : 2.4 GHz
+         Channel            : 11
+"""
+        nets = wifi_manager._parse_windows_netsh_output(sample)
+        by_name = {n["ssid"]: n for n in nets}
+        self.assertEqual(len(nets), 3)
+        self.assertFalse(by_name["Farm_2.4G"]["is_5ghz_only"])
+        self.assertFalse(by_name["Farm_2.4G"]["wpa3_only"])
+        self.assertEqual(by_name["Farm_2.4G"]["ch"], 6)
+
+        self.assertTrue(by_name["Fast_5G_Only"]["is_5ghz_only"])
+        self.assertTrue(by_name["Strict_WPA3"]["wpa3_only"])
+        # 2.4 GHz networks sort ahead of 5 GHz-only networks
+        self.assertEqual(nets[-1]["ssid"], "Fast_5G_Only")
+
+    def test_esp32_usb_serial_scan_and_provision_ignores_sensor_noise(self):
+        class FakeSerial:
+            def __init__(self, responses):
+                self._lines = list(responses)
+                self.written = []
+                self.dtr = True
+                self.rts = True
+                self.opened_with = None
+
+            def open(self):
+                self.opened_with = (self.dtr, self.rts)
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            def reset_input_buffer(self):
+                pass
+
+            def write(self, data):
+                self.written.append(data)
+
+            def flush(self):
+                pass
+
+            def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+
+        fake_scan_ser = FakeSerial([
+            b'{"node_id":"Pen2_Down_6","temperature":28.5}\n',
+            b'WIFI_SCAN_RESULT:{"node_id":"Pen2_Down_6","networks":[{"ssid":"Coop24","rssi":-54,"ch":6,"auth":"WPA2","open":false}]}\n',
+        ])
+        with patch.object(wifi_manager, "_open_esp32_serial", return_value=fake_scan_ser):
+            scan = wifi_manager.esp32_scan_wifi("COM6")
+        self.assertTrue(scan["ok"])
+        self.assertEqual(scan["node_id"], "Pen2_Down_6")
+        self.assertEqual(scan["networks"][0]["ssid"], "Coop24")
+        self.assertEqual(fake_scan_ser.written, [b"WIFI_SCAN\n"])
+
+        fake_prov_ser = FakeSerial([
+            b'WIFI_CONFIG_OK:{"node_id":"Pen2_Down_6","ssid":"Coop24","server_url":"http://192.168.1.50:8080/api/readings"}\n',
+            b'....\n',
+            b'WIFI_STATUS_RESULT:{"node_id":"Pen2_Down_6","ssid":"Coop24","connected":true,"ip":"192.168.1.77","rssi":-55,"ap_mode":false,"reason":0,"reason_text":"NONE"}\n',
+        ])
+        with patch.object(wifi_manager, "_open_esp32_serial", return_value=fake_prov_ser):
+            prov = wifi_manager.esp32_provision_wifi(
+                "COM6", "Coop24", "secret123", "http://192.168.1.50:8080/api/readings"
+            )
+        self.assertTrue(prov["ok"])
+        self.assertTrue(prov["status"]["connected"])
+        self.assertEqual(prov["status"]["ip"], "192.168.1.77")
+        self.assertTrue(fake_prov_ser.written[0].startswith(b"WIFI_CONFIG:"))
+
+    def test_wifi_api_info_online_ota_push_and_env_update(self):
+        env_file = Path(self.temp.name) / ".env"
+        env_file.write_text(
+            "# Keep this comment\nWIFI_SSID=OldNet\nWIFI_PASSWORD=oldpass\nOPTIPLEX_IP=192.168.1.10\nESP32_HTTP_PORT=8080\n",
+            encoding="utf-8",
+        )
+        fake_esp32_dir = Path(self.temp.name) / "esp32"
+        (fake_esp32_dir / "Pen2_Down").mkdir(parents=True)
+        (fake_esp32_dir / "Pen2_Down" / "Pen2_Down.ino").write_text("// stub", encoding="utf-8")
+
+        res = wifi_manager.save_wifi_to_env(
+            "New Farm WiFi",
+            "pass#123",
+            "http://192.168.1.99:8080/api/readings",
+            env_path=env_file,
+            esp32_dir=fake_esp32_dir,
+        )
+        self.assertTrue(res["env_updated"])
+        self.assertEqual(res["headers_updated"], 1)
+        env_text = env_file.read_text(encoding="utf-8")
+        self.assertIn("# Keep this comment", env_text)
+        self.assertIn('WIFI_SSID="New Farm WiFi"', env_text)
+        self.assertIn("OPTIPLEX_IP=192.168.1.99", env_text)
+
+        server = collector.create_http_server(host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        thread.start()
+        try:
+            # Queue an online OTA Wi-Fi push via HTTP API
+            req = Request(
+                f"http://127.0.0.1:{port}/api/wifi/provision",
+                data=json.dumps({
+                    "ssid": "CoopWiFi",
+                    "password": "top-secret-password",
+                    "server_url": "http://192.168.1.99:8080/api/readings",
+                    "push_online": True,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["pending_update"]["ssid"], "CoopWiFi")
+                self.assertNotIn("password", body["pending_update"])
+
+            # GET /api/wifi/info never leaks password
+            with urlopen(f"http://127.0.0.1:{port}/api/wifi/info", timeout=3) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(info["ok"])
+                self.assertEqual(info["pending_update"]["ssid"], "CoopWiFi")
+                self.assertNotIn("password", info["pending_update"])
+
+            # First POST /api/readings from Pen2_Down_6 receives wifi_update once
+            reading_body = json.dumps({
+                "node_id": "Pen2_Down_6",
+                "temperature": 28.0,
+                "humidity": 60.0,
+                "mq135_raw": 50,
+                "sound_db": 45.0,
+                "warming": 0,
+            }).encode("utf-8")
+            r1 = Request(
+                f"http://127.0.0.1:{port}/api/readings",
+                data=reading_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(r1, timeout=3) as resp:
+                d1 = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("wifi_update", d1)
+                self.assertEqual(d1["wifi_update"]["ssid"], "CoopWiFi")
+                self.assertEqual(d1["wifi_update"]["password"], "top-secret-password")
+
+            # Second POST from same node does NOT re-receive wifi_update
+            r2 = Request(
+                f"http://127.0.0.1:{port}/api/readings",
+                data=reading_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(r2, timeout=3) as resp:
+                d2 = json.loads(resp.read().decode("utf-8"))
+                self.assertNotIn("wifi_update", d2)
+
+            # Dashboard includes the Wi-Fi Setup UI
+            with urlopen(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("ESP32 Wi-Fi Setup", html)
+                self.assertIn("/api/wifi/scan", html)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

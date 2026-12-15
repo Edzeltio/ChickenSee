@@ -16,12 +16,14 @@ from pathlib import Path
 import random
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import serial
 import serial.tools.list_ports
 
 import config
 import database
+import wifi_manager
 
 # ── Live telemetry snapshots ──────────────────────────────────────────────────
 # Updated by the HTTP/serial thread(s); read by camera.py and SSE dashboard.
@@ -351,7 +353,9 @@ class _ESP32RequestHandler(BaseHTTPRequestHandler):
             return
 
     def do_GET(self) -> None:
-        path = self.path.split("?", 1)[0].rstrip("/")
+        parsed = urlsplit(self.path)
+        path = parsed.path.rstrip("/")
+        query = parse_qs(parsed.query)
         if path in ("", "/dashboard"):
             if _DASHBOARD_PATH.exists():
                 self._send_html(200, _DASHBOARD_PATH.read_bytes())
@@ -373,15 +377,46 @@ class _ESP32RequestHandler(BaseHTTPRequestHandler):
                 },
             })
             return
+        if path == "/api/wifi/info":
+            self._send_json(200, {
+                "ok": True,
+                "ports": wifi_manager.list_serial_ports(),
+                "local_ip": wifi_manager.get_local_lan_ip(),
+                "default_server_url": wifi_manager.get_default_server_url(),
+                "current_env_ssid": wifi_manager.get_current_env_ssid(),
+                "pending_update": wifi_manager.get_pending_wifi_update(),
+                "nodes": list(get_all_live().keys()),
+            })
+            return
+        if path == "/api/wifi/scan":
+            source = (query.get("source", [""])[0] or "").strip().lower()
+            port = (query.get("port", [""])[0] or "").strip()
+            if source == "esp32" or (not source and port):
+                res = wifi_manager.esp32_scan_wifi(port)
+            else:
+                res = wifi_manager.scan_pc_wifi()
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/wifi/status":
+            port = (query.get("port", [""])[0] or "").strip()
+            res = wifi_manager.esp32_get_status(port)
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
         if path in ("/api/health", "/health"):
             self._send_json(200, {"status": "ok", "nodes": get_all_live()})
             return
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        path = self.path.split("?", 1)[0].rstrip("/")
+        path = urlsplit(self.path).path.rstrip("/")
         if path == "/api/settings":
             self._handle_settings_post()
+            return
+        if path == "/api/wifi/provision":
+            self._handle_wifi_provision_post()
+            return
+        if path == "/api/wifi/clear":
+            self._handle_wifi_clear_post()
             return
         if path not in ("/api/readings", "/readings"):
             self._send_json(404, {"error": "not found"})
@@ -406,15 +441,116 @@ class _ESP32RequestHandler(BaseHTTPRequestHandler):
 
         items = payload if isinstance(payload, list) else [payload]
         accepted = 0
+        wifi_update = None
         for item in items:
             if isinstance(item, dict):
                 _process(item)
                 accepted += 1
+                if wifi_update is None:
+                    nid = str(item.get("node_id") or "").strip()
+                    if nid:
+                        wifi_update = wifi_manager.pop_wifi_update_for_node(nid)
 
         if accepted == 0:
             self._send_json(400, {"error": "expected JSON object or list of objects"})
             return
-        self._send_json(200, {"ok": True, "accepted": accepted})
+        resp_body: dict = {"ok": True, "accepted": accepted}
+        if wifi_update is not None:
+            resp_body["wifi_update"] = wifi_update
+        self._send_json(200, resp_body)
+
+    def _read_json_body(self) -> tuple[dict | None, str | None]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None, "Invalid Content-Length."
+        if length <= 0 or length > 65536:
+            return None, "Invalid payload size."
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, f"Invalid JSON: {exc}"
+        if not isinstance(data, dict):
+            return None, "Expected a JSON object."
+        return data, None
+
+    def _handle_wifi_provision_post(self) -> None:
+        incoming, err = self._read_json_body()
+        if err or incoming is None:
+            self._send_json(400, {"ok": False, "error": err or "Invalid request."})
+            return
+
+        ssid = str(incoming.get("ssid") or "").strip()
+        password = str(incoming.get("password") or "")
+        server_url = str(incoming.get("server_url") or "").strip()
+        port = str(incoming.get("port") or "").strip()
+        save_env = bool(incoming.get("save_env", False))
+        push_online = bool(incoming.get("push_online", False))
+        target_nodes = incoming.get("target_nodes")
+        if target_nodes is not None and not isinstance(target_nodes, list):
+            target_nodes = None
+
+        if not ssid:
+            self._send_json(400, {"ok": False, "error": "Wi-Fi SSID is required."})
+            return
+        if not (port or push_online or save_env):
+            self._send_json(
+                400,
+                {"ok": False, "error": "Select a COM port, Push to Online Nodes, or Save to .env."},
+            )
+            return
+
+        result: dict = {"ok": True}
+        if save_env:
+            try:
+                result["env"] = wifi_manager.save_wifi_to_env(ssid, password, server_url)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Failed to update .env: {exc}"})
+                return
+
+        if push_online:
+            result["online"] = wifi_manager.queue_online_wifi_update(
+                ssid, password, server_url, target_nodes=target_nodes
+            )
+
+        if port:
+            usb_res = wifi_manager.esp32_provision_wifi(port, ssid, password, server_url)
+            result["usb"] = usb_res
+            if not usb_res.get("ok"):
+                result["ok"] = False
+                result["error"] = usb_res.get("error", "USB provisioning failed.")
+                self._send_json(400, result)
+                return
+
+        result["pending_update"] = wifi_manager.get_pending_wifi_update()
+        self._send_json(200, result)
+
+    def _handle_wifi_clear_post(self) -> None:
+        incoming, err = self._read_json_body()
+        if err or incoming is None:
+            self._send_json(400, {"ok": False, "error": err or "Invalid request."})
+            return
+
+        port = str(incoming.get("port") or "").strip()
+        clear_pending = bool(incoming.get("clear_pending", False))
+        result: dict = {"ok": True}
+
+        if clear_pending:
+            wifi_manager.clear_pending_wifi_update()
+            result["pending_cleared"] = True
+
+        if port:
+            usb_res = wifi_manager.esp32_clear_wifi(port)
+            result["usb"] = usb_res
+            if not usb_res.get("ok"):
+                result["ok"] = False
+                result["error"] = usb_res.get("error", "Failed to clear ESP32 Wi-Fi config.")
+                self._send_json(400, result)
+                return
+
+        result["pending_update"] = wifi_manager.get_pending_wifi_update()
+        self._send_json(200, result)
 
     def _handle_settings_post(self) -> None:
         import setup_ui
