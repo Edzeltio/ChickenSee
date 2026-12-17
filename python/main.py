@@ -56,6 +56,7 @@ import database  # noqa: E402
 import collector # noqa: E402
 import sync      # noqa: E402
 import camera    # noqa: E402
+import v380_bridge  # noqa: E402
 
 def _apply_all_settings(updated: dict) -> None:
     config.apply_settings(updated)
@@ -79,6 +80,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _shutdown)
 
     database.init()
+    bridge_proc = v380_bridge.start_if_configured()
 
     threads = [
         threading.Thread(target=collector.run, args=(stop_event,),
@@ -93,19 +95,22 @@ def main() -> None:
     for t in threads:
         t.start()
 
-    while not stop_event.is_set():
-        if settings_requested.wait(timeout=0.25):
-            settings_requested.clear()
-            print("[main] Opening settings (recording continues) …")
-            updated = setup_ui.show(exit_on_close=False)
-            if updated is not None:
-                _apply_all_settings(updated)
-                collector._reevaluate_live_statuses()
-                print("[main] Settings applied while recording continues.")
+    try:
+        while not stop_event.is_set():
+            if settings_requested.wait(timeout=0.25):
+                settings_requested.clear()
+                print("[main] Opening settings (recording continues) …")
+                updated = setup_ui.show(exit_on_close=False)
+                if updated is not None:
+                    _apply_all_settings(updated)
+                    collector._reevaluate_live_statuses()
+                    print("[main] Settings applied while recording continues.")
 
-    print("[main] Waiting for threads to finish …")
-    for t in threads:
-        t.join(timeout=5)
+        print("[main] Waiting for threads to finish …")
+        for t in threads:
+            t.join(timeout=5)
+    finally:
+        v380_bridge.stop(bridge_proc)
 
     print("[main] Done.")
     sys.exit(0)

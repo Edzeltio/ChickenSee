@@ -52,9 +52,15 @@ except ImportError:
     cv2_stub.CAP_PROP_FRAME_WIDTH = 3
     cv2_stub.CAP_PROP_FRAME_HEIGHT = 4
     cv2_stub.WND_PROP_VISIBLE = 1
+    cv2_stub.WINDOW_NORMAL = 0
     cv2_stub.VideoWriter = _FakeVideoWriter
     cv2_stub.VideoWriter_fourcc = lambda *args: 0
     cv2_stub.putText = lambda *args, **kwargs: None
+    cv2_stub.rectangle = lambda *args, **kwargs: None
+    cv2_stub.namedWindow = lambda *args, **kwargs: None
+    cv2_stub.resizeWindow = lambda *args, **kwargs: None
+    cv2_stub.moveWindow = lambda *args, **kwargs: None
+    cv2_stub.resize = lambda frame, size: _FakeFrame(size[1], size[0])
     cv2_stub.imshow = lambda *args, **kwargs: None
     cv2_stub.waitKey = lambda *args, **kwargs: -1
     cv2_stub.destroyAllWindows = lambda: None
@@ -65,6 +71,12 @@ except ImportError:
     np_stub.uint8 = "uint8"
     np_stub.zeros = lambda shape, dtype="uint8": _FakeFrame(shape[0], shape[1])
     np_stub.full = lambda shape, _fill, dtype="uint8": _FakeFrame(shape[0], shape[1])
+    np_stub.hstack = lambda arrs: _FakeFrame(
+        arrs[0].shape[0], sum(a.shape[1] for a in arrs)
+    )
+    np_stub.vstack = lambda arrs: _FakeFrame(
+        sum(a.shape[0] for a in arrs), arrs[0].shape[1]
+    )
 
     sys.modules["cv2"] = cv2_stub
     sys.modules["numpy"] = np_stub
@@ -155,6 +167,22 @@ class MultiCameraConfigTests(unittest.TestCase):
             self.assertEqual(
                 config.get_v380_endpoints(),
                 [("rtsp", "rtsp://user:pw@192.168.1.99:8554/custom")],
+            )
+
+    def test_default_hud_nodes_split_pen1_to_tapo_and_pen2_to_v380(self):
+        with (
+            patch.object(config, "V380_ENABLED", True),
+            patch.object(config, "V380_IP", "192.168.1.172"),
+            patch.object(config, "V380_RTSP_URL", ""),
+        ):
+            cams = {c["id"]: c for c in config.get_camera_configs()}
+            self.assertEqual(
+                cams["tapo"]["hud_nodes"],
+                ["Pen1_UP_1", "Pen1_Middle_2", "Pen1_Down_3"],
+            )
+            self.assertEqual(
+                cams["v380"]["hud_nodes"],
+                ["Pen2_UP_4", "Pen2_Middle_5", "Pen2_Down_6"],
             )
 
 
@@ -355,6 +383,100 @@ class MultiCameraRecordingTests(unittest.TestCase):
     def test_is_rtsp_reachable_returns_false_on_socket_error(self):
         with patch("camera.socket.create_connection", side_effect=OSError("unreachable")):
             self.assertFalse(camera._is_rtsp_reachable("rtsp://192.168.1.100:554/stream1", timeout=0.1))
+
+    def test_v380_fallback_camera_index_enables_second_camera(self):
+        with (
+            patch.object(config, "V380_ENABLED", True),
+            patch.object(config, "V380_IP", ""),
+            patch.object(config, "V380_RTSP_URL", ""),
+            patch.object(config, "V380_FALLBACK_CAMERA_INDEX", 1),
+        ):
+            cams = config.get_camera_configs()
+            self.assertEqual([c["id"] for c in cams], ["tapo", "v380"])
+            self.assertEqual(cams[1]["fallback_index"], 1)
+
+    def test_preview_mode_opens_separate_windows_for_each_camera_even_when_one_offline(self):
+        stop_event = threading.Event()
+        tapo_cap = _FakeCapture(width=320, height=180, color=(20, 40, 60))
+        shown_titles = set()
+
+        def fake_imshow(title, _frame):
+            shown_titles.add(title)
+            if len(shown_titles) >= 2:
+                stop_event.set()
+
+        cameras = [
+            {
+                "id": "tapo",
+                "name": "Tapo C530WS",
+                "window_title": "Sensor Feed - Tapo C530WS",
+                "endpoints": [("local", "rtsp://tapo")],
+                "fallback_index": None,
+            },
+            {
+                "id": "v380",
+                "name": "V380",
+                "window_title": "Sensor Feed - V380",
+                "endpoints": [("local", "rtsp://192.168.1.172:554/live/ch00_1")],
+                "fallback_index": None,
+            },
+        ]
+
+        def fail_safe_stop():
+            threading.Event().wait(3.0)
+            stop_event.set()
+
+        guard = threading.Thread(target=fail_safe_stop, daemon=True)
+        guard.start()
+
+        with (
+            patch.object(config, "SHOW_PREVIEW", True),
+            patch.object(config, "VIDEO_FPS", 20.0),
+            patch.object(config, "TAPO_RECONNECT_DELAY_S", 1.0),
+            patch.object(config, "get_camera_configs", return_value=cameras),
+            patch.object(
+                camera,
+                "_open_rtsp",
+                side_effect=lambda url: tapo_cap if url == "rtsp://tapo" else None,
+            ),
+            patch.object(camera, "_in_recording_window", return_value=False),
+            patch.object(
+                camera,
+                "_draw_overlay",
+                side_effect=lambda frame, _data, _elapsed=0, camera_name=None, nodes=None: frame,
+            ),
+            patch.object(camera.cv2, "namedWindow"),
+            patch.object(camera.cv2, "resizeWindow"),
+            patch.object(camera.cv2, "moveWindow"),
+            patch.object(camera.cv2, "imshow", side_effect=fake_imshow),
+            patch.object(camera.cv2, "waitKey", return_value=-1),
+            patch.object(camera.cv2, "getWindowProperty", return_value=1),
+            patch.object(camera.cv2, "destroyAllWindows"),
+        ):
+            camera.run(stop_event)
+
+        self.assertEqual(
+            shown_titles,
+            {"Sensor Feed - Tapo C530WS", "Sensor Feed - V380"},
+        )
+        self.assertTrue(tapo_cap.released)
+
+    def test_crop_frame_extracts_bottom_and_top_halves(self):
+        if not _HAS_REAL_CV2:
+            return
+        frame = np.zeros((720, 640, 3), dtype=np.uint8)
+        frame[:360, :] = (10, 20, 30)
+        frame[360:, :] = (200, 150, 100)
+
+        bottom = camera._crop_frame(frame, "bottom")
+        top = camera._crop_frame(frame, "top")
+        full = camera._crop_frame(frame, "full")
+
+        self.assertEqual(bottom.shape, (360, 640, 3))
+        self.assertEqual(tuple(bottom[0, 0]), (200, 150, 100))
+        self.assertEqual(top.shape, (360, 640, 3))
+        self.assertEqual(tuple(top[0, 0]), (10, 20, 30))
+        self.assertEqual(full.shape, (720, 640, 3))
 
 
 if __name__ == "__main__":

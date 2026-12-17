@@ -1,303 +1,356 @@
-# Poultry Sensor Logger
+# ChickenSee — Poultry Environment & Video Monitoring System
 
-Records temperature, humidity, ammonia, and sound from an Arduino Uno,
-burns live telemetry into continuous video using OpenCV, and syncs all
-data to Supabase. **No Node.js or FFmpeg required — Python + Arduino only.**
+ChickenSee monitors **two poultry pens** in real time using **6 wireless ESP32 sensor nodes** and **2 IP cameras** (TP-Link Tapo C530WS + V380). It records synchronized MP4 video + per-frame SQLite telemetry for each pen, hosts a local web dashboard with live sensor cards and Wi-Fi provisioning, and syncs all readings to Supabase.
 
 ---
 
-## Files
+## How the System Works
 
+```text
+  Pen 1 (3× ESP32 DevKit)              Pen 2 (3× ESP32 DevKit)
+  DHT11 • MQ-135 • KY-038              DHT11 • MQ-135 • KY-038
+            │                                    │
+            └────────── 2.4 GHz Wi-Fi ───────────┘
+                       HTTP POST JSON
+                             ▼
+            ┌────────────────────────────────────┐
+            │    OptiPlex / Windows or Linux PC   │
+            │           (python/main.py)          │
+            │                                     │
+            │  • collector.py  → SQLite + Web UI  │
+            │    (http://localhost:<PORT>/)       │
+            │  • sync.py       → Supabase Cloud   │
+            │  • v380_bridge   → Local RTSP 8554  │
+            │  • camera.py     → 2 Live Windows   │
+            └──────────┬──────────────┬───────────┘
+                       ▼              ▼
+           Sensor Feed - Tapo      Sensor Feed - V380
+           (Pen 1 HUD only)        (Pen 2 HUD only, HD bottom lens)
+           recordings/tapo/        recordings/v380/
 ```
-sensor/
-├── arduino/
-│   └── sensor_reader.ino     ← upload this to the Arduino Uno
+
+### Core Components
+1. **Wireless Sensor Nodes (`esp32/`)**: 6 ESP32 DevKit boards (`Pen1_UP_1`, `Pen1_Middle_2`, `Pen1_Down_3`, `Pen2_UP_4`, `Pen2_Middle_5`, `Pen2_Down_6`) read temperature, humidity, ammonia (NH3), and sound every **2 seconds** and send JSON over local Wi-Fi to the PC.
+2. **Collector & Local Dashboard (`python/collector.py`, `python/dashboard.html`)**: Receives ESP32 readings, evaluates poultry welfare alerts, saves to local SQLite (`data/sensor_data.db`), and serves a live web dashboard at `http://localhost:<PORT>/` with:
+   - Real-time Server-Sent Events (SSE) sensor cards for Pen 1 and Pen 2
+   - Global & per-node alert thresholds, recording schedule, and overlay HUD settings
+   - **Wi-Fi Setup** modal to scan available Wi-Fi networks and configure ESP32 boards over USB Serial or over-the-air (OTA) — no Arduino IDE re-upload required
+3. **Dual Camera Recording & Separate Live Windows (`python/camera.py`, `python/recording.py`)**:
+   - Opens **two separate resizable windows** positioned side-by-side: **`Sensor Feed - Tapo C530WS`** (Pen 1 HUD) and **`Sensor Feed - V380`** (Pen 2 HUD).
+   - Saves paired `video.mp4` + frame-aligned `sensors.sqlite` clips into separate folders (`recordings/tapo/` and `recordings/v380/`).
+   - Offline cameras display a live `OFFLINE — Retrying...` status panel (with live sensor HUD) and automatically switch to live video + recording as soon as they reconnect.
+4. **V380 Local Bridge (`python/v380_bridge.py`)**: For newer encrypted / dual-lens V380 Pro cameras that only expose proprietary port `8800`, `start.bat` automatically starts `V380Decoder.exe` in the background, decrypts the native HD stream, crops to the **bottom lens only** (`1280×720`), and feeds it to `camera.py` over local RTSP (`rtsp://127.0.0.1:8554/live`).
+5. **Cloud Sync (`python/sync.py`)**: Uploads unsynced rows from `data/sensor_data.db` to Supabase every 30 seconds (configurable). If the internet drops, rows stay queued in SQLite and automatically catch up when connectivity returns.
+
+---
+
+## Project Files
+
+```text
+ChickenSee/
+├── esp32/
+│   ├── Pen1_Up/Pen1_Up.ino           # Pen1_UP_1     (MQ135 -> GPIO 34)
+│   ├── Pen1_Middle/Pen1_Middle.ino   # Pen1_Middle_2 (MQ135 -> GPIO 33)
+│   ├── Pen1_Down/Pen1_Down.ino       # Pen1_Down_3   (MQ135 -> GPIO 34)
+│   ├── Pen2_Up/Pen2_Up.ino           # Pen2_UP_4     (MQ135 -> GPIO 34)
+│   ├── Pen2_Middle/Pen2_Middle.ino   # Pen2_Middle_5 (MQ135 -> GPIO 34)
+│   └── Pen2_Down/Pen2_Down.ino       # Pen2_Down_6   (MQ135 -> GPIO 32)
 ├── python/
-│   ├── config.py             ← ALL settings and thresholds live here
-│   ├── database.py           ← SQLite layer
-│   ├── collector.py          ← Arduino serial reader + alert evaluation
-│   ├── sync.py               ← SQLite → Supabase store-and-forward
-│   ├── camera.py             ← OpenCV recording + overlay
-│   └── main.py               ← entry point (starts all threads)
-├── .env.example              ← copy to .env and add Supabase credentials
-├── requirements.txt          ← pip dependencies
-├── start.bat                 ← Windows launcher
-└── start.sh                  ← Linux mini PC launcher
+│   ├── main.py                       # Entry point (starts bridge, collector, sync, cameras)
+│   ├── config.py                     # All settings, conversions, and alert thresholds
+│   ├── collector.py                  # ESP32 HTTP receiver, SSE stream, REST APIs
+│   ├── wifi_manager.py               # Wi-Fi scanning, USB serial & OTA ESP32 provisioning
+│   ├── dashboard.html                # Local web dashboard (telemetry, Settings, Wi-Fi Setup)
+│   ├── camera.py                     # Multi-camera OpenCV preview, HUD overlay & recording
+│   ├── v380_bridge.py                # Auto-launcher/cleanup for V380Decoder.exe
+│   ├── recording.py                  # Per-camera paired MP4 + SQLite writer
+│   ├── database.py                   # Central SQLite store-and-forward database
+│   ├── sync.py                       # Periodic Supabase uploader
+│   ├── setup_ui.py                   # Settings validation & persistence (settings.json)
+│   └── sync_esp32_env.py             # Generates esp32_secrets.h from .env
+├── tests/                            # Automated unit tests
+├── V380-camera-setup/ceshi.ini       # Legacy SD-card RTSP toggle (older V380 models only)
+├── .env.example                      # Configuration template (copy to .env)
+├── requirements.txt                  # Python dependencies
+├── start.bat                         # Windows 1-click launcher
+├── start.sh                          # Linux launcher
+├── start_v380_bridge.bat             # Optional standalone V380 bridge launcher
+└── sync_esp32.bat                    # Optional: sync .env Wi-Fi/IP to esp32_secrets.h
 ```
 
 ---
 
-## Setup
+## Step-by-Step Setup Guide
 
-### 1 — Cameras (TP-Link Tapo C530WS + V380 IP Camera)
-
-The system pulls live RTSP video streams over Wi-Fi / LAN from up to two IP cameras:
-- **Camera 1: TP-Link Tapo C530WS** (`rtsp://<user>:<password>@<ip>:554/stream1` or `/stream2`)
-- **Camera 2: V380 IP Camera** (`rtsp://<user>:<password>@<ip>:554/live/ch00_1` or `/live/ch00_0`)
-
-Each camera opens in its own live preview window (`Sensor Feed - Tapo C530WS` and `Sensor Feed - V380`) and records into its own folder under `recordings/tapo/` and `recordings/v380/`.
-
-**Tapo C530WS steps:**
-1. Mount and power the Tapo C530WS; add it to the Tapo app on your phone.
-2. In the Tapo app → select the camera → **Settings (⚙) → Advanced Settings → RTSP**
-   - Enable RTSP
-   - Set an RTSP **username** and **password** (you choose these)
-3. Find the camera's **local IP address** under **Device Info** in the app,
-   or check your router's DHCP client list.
-
-**V380 camera steps:**
-1. Connect the V380 camera to your Wi-Fi network using the V380 / V380 Pro app and note its local IP address (from device settings or your router's DHCP list).
-2. Enable RTSP on the V380 camera (some V380 models enable RTSP in the app/ONVIF settings; older models require placing a `ceshi.ini` file containing `[CONST_PARAM]` and `rtsp=1` on the camera's microSD card and rebooting).
-3. Add the values for both cameras to your `.env` file (see step 4 — Credentials below):
-   ```
-   # Camera 1 — Tapo C530WS
-   TAPO_IP=192.168.1.100      ← Tapo camera IP
-   TAPO_USER=admin            ← Tapo RTSP username
-   TAPO_PASSWORD=your-pass    ← Tapo RTSP password
-   TAPO_STREAM=main           ← "main" = 1080p/2K, "sub" = ~360p
-
-   # Camera 2 — V380 (leave V380_IP blank to run with Tapo only)
-   V380_IP=192.168.1.101      ← V380 camera IP
-   V380_USER=admin            ← V380 RTSP username
-   V380_PASSWORD=your-pass    ← V380 RTSP password
-   V380_STREAM=main           ← "main" = live/ch00_1 (HD), "sub" = live/ch00_0 (SD)
-   # Optional: override the full RTSP URL if your V380 model uses a different path/port
-   # V380_RTSP_URL=rtsp://admin:your-pass@192.168.1.101:554/live/ch00_1
-   ```
-
-> **Tip — headless mini PC:** The preview window is disabled by default
-> on non-Windows systems. Run with a monitor attached, or set `SHOW_PREVIEW`
-> via the GUI if you want a live view.
+### Step 1 — Prerequisites
+- **Python 3.10+** — Download from [python.org](https://www.python.org) and check **"Add Python to PATH"** during install.
+- **Arduino IDE** (for one-time ESP32 flashing) with:
+  - **Board Manager**: `esp32` by Espressif Systems → select **ESP32 Dev Module**
+  - **Library Manager**: `DHT sensor library` by Adafruit and `Adafruit Unified Sensor`
+  - *(No extra Wi-Fi/portal libraries needed — the sketches use built-in `Preferences`, `WebServer`, and `DNSServer`.)*
+- **Optional (only for encrypted V380 Pro port-8800 cameras)**: [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) on PATH and [.NET 10 SDK](https://dotnet.microsoft.com/) to compile `V380Decoder.exe`.
 
 ---
 
-### 2 — Python
-**Windows:** Download from https://www.python.org — check **"Add Python to PATH"** during install.
+### Step 2 — Create and Configure `.env`
+Copy the template file and edit it with your settings:
 
-**Linux mini PC:**
-```bash
-sudo apt install -y python3 python3-pip
-```
-
-### 3 — Wireless ESP32 DevKit Nodes (2 Pens × 3 ESP32s)
-
-Flash the individual sketches under `esp32/` to each of your 6 Generic ESP32 DevKit boards using Arduino IDE:
-- Pen 1: `esp32/Pen1_Up/Pen1_Up.ino`, `esp32/Pen1_Middle/Pen1_Middle.ino`, `esp32/Pen1_Down/Pen1_Down.ino`
-- Pen 2: `esp32/Pen2_Up/Pen2_Up.ino`, `esp32/Pen2_Middle/Pen2_Middle.ino`, `esp32/Pen2_Down/Pen2_Down.ino`
-
-1. In Arduino IDE → **Boards Manager**, install **esp32** by Espressif Systems, then select **Board → ESP32 Dev Module**.
-2. In **Tools → Manage Libraries**, install `DHT sensor library` by Adafruit and `Adafruit Unified Sensor`.
-3. Open each board's `.ino` sketch (each already has its `NODE_ID` pre-set) and set:
-   - `WIFI_SSID` / `WIFI_PASSWORD` (2.4 GHz Wi-Fi)
-   - `SERVER_URL`: `http://<OPTIPLEX_STATIC_IP>:8080/api/readings`
-4. **OptiPlex firewall (Windows, run once as Administrator)**:
-   ```powershell
-   New-NetFirewallRule -DisplayName "ChickenSee ESP32 HTTP" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
-   ```
-5. Verify all 6 boards are reporting by opening `http://<OPTIPLEX_IP>:8080/api/health` in a browser.
-
-> **Wiring (ESP32 DevKit — ADC1 pins only):**
-> - **DHT11** DATA → `GPIO 4` (power from `3V3`; 3-pin breakout has built-in pull-up, bare 4-pin needs 10 kΩ pull-up to `3V3`)
-> - **MQ-135** AOUT → `GPIO 34` (power from `5V`; use a 10 kΩ / 20 kΩ voltage divider on AOUT so voltage stays ≤ 3.3 V)
-> - **KY-038** `AO` → `GPIO 35` (power `+` from `3V3`, `G` to `GND`; use analog `AO`, not `DO`, and tune the blue potentiometer to mid-scale)
->
-> Open `http://localhost:8080/` on the OptiPlex to view real-time readings from all 6 ESP32 nodes and edit thresholds, schedules, sync intervals, and HUD settings via the **Settings** button.
-
-### 4 — Credentials
-```bash
-# Windows
+```cmd
 copy .env.example .env
 notepad .env
-
-# Linux mini PC
-cp .env.example .env
-nano .env
 ```
-Fill in `SUPABASE_URL`, `SUPABASE_KEY`, `TAPO_IP`, `TAPO_USER`, and `TAPO_PASSWORD`, then save.
 
-### 4 — Supabase table (run once in SQL Editor)
+Key values to set in `.env`:
+1. **Wi-Fi & Local Server**:
+   - `WIFI_SSID` / `WIFI_PASSWORD`: your **2.4 GHz WPA2** Wi-Fi network
+   - `OPTIPLEX_IP`: your PC's static LAN IP (e.g., `192.168.1.250`)
+   - `ESP32_HTTP_HOST=0.0.0.0` *(keeps both `localhost` and LAN ESP32 connections working)*
+   - `ESP32_HTTP_PORT=8081` *(use `8080`, or `8081` if another Windows service already uses `8080`)*
+2. **Per-Camera Sensor Split** (pre-configured by default):
+   ```env
+   TAPO_HUD_NODES=Pen1_UP_1,Pen1_Middle_2,Pen1_Down_3
+   V380_HUD_NODES=Pen2_UP_4,Pen2_Middle_5,Pen2_Down_6
+   ```
+3. **Cameras** (Tapo + V380 — see Step 4 below)
+4. **Supabase** (`SUPABASE_URL`, `SUPABASE_KEY` — see Step 5 below)
+
+> **Never commit `.env` or `esp32_secrets.h`** — both are listed in `.gitignore`.
+
+---
+
+### Step 3 — Wire & Flash the 6 ESP32 Nodes (One-Time Upload)
+
+#### ESP32 DevKit Wiring (ADC1 Pins Only — Wi-Fi Safe)
+| Sensor | Power | Signal Pin | Notes |
+|---|---|---|---|
+| **DHT11** (Temp/Humidity) | `3V3` & `GND` | `GPIO 4` | Bare 4-pin sensor needs a 10 kΩ pull-up resistor to `3V3` |
+| **MQ-135** (Ammonia NH3) | `5V` & `GND` | `AOUT` → `GPIO 34` *(see note)* | **Must use a 10 kΩ / 20 kΩ voltage divider** so pin voltage stays ≤ 3.3 V |
+| **KY-038** (Sound) | `3V3` & `GND` | `AO` → `GPIO 35` | Use analog `AO` (not `DO`); tune blue potentiometer to mid-scale |
+
+*Per-board `MQ135_PIN` defaults in the sketches: `GPIO 34` (`Pen1_Up`, `Pen1_Down`, `Pen2_Up`, `Pen2_Middle`), `GPIO 33` (`Pen1_Middle`), `GPIO 32` (`Pen2_Down`).*
+
+#### One-Time Upload in Arduino IDE
+1. *(Optional)* Run `sync_esp32.bat` once to generate `esp32_secrets.h` defaults from `.env`.
+2. Open each board's `.ino` sketch under `esp32/`, select **ESP32 Dev Module** and its COM port, and click **Upload**.
+3. **Allow ESP32 traffic through Windows Firewall** (run once in PowerShell as Administrator, matching your `ESP32_HTTP_PORT`):
+   ```powershell
+   New-NetFirewallRule -DisplayName "ChickenSee ESP32 HTTP" -Direction Inbound -Protocol TCP -LocalPort 8081 -Action Allow
+   ```
+
+#### Changing Wi-Fi Later (No Re-Upload Needed!)
+Each ESP32 saves its Wi-Fi SSID, password, and server URL in **NVS flash (`Preferences`)**. You can update Wi-Fi anytime in 3 ways:
+1. **From `http://localhost:<PORT>/` → Wi-Fi Setup (USB Serial)**: Plug an ESP32 into USB (close Arduino IDE Serial Monitor first), open **Wi-Fi Setup**, scan nearby networks (via ESP32 or PC Wi-Fi), click a 2.4 GHz network, enter the password, and click **Send to USB ESP32**.
+2. **Online OTA Push**: Click **Push to Online Nodes** in **Wi-Fi Setup** to switch already-connected ESP32 boards wirelessly on their next reading.
+3. **Built-in Captive Portal (Already Mounted Boards)**: If an ESP32 stays disconnected from Wi-Fi for **30 seconds**, it automatically creates a temporary hotspot named **`ChickenSee-<NODE_ID>`** (e.g., `ChickenSee-Pen2_Down_6`). Connect with your phone, open **`http://192.168.4.1`**, pick a 2.4 GHz network, and click **Save & Connect**.
+
+---
+
+### Step 4 — Camera Setup
+
+#### Camera 1: TP-Link Tapo C530WS (Pen 1)
+1. Pair the Tapo camera to your Wi-Fi in the **Tapo app**.
+2. Open **Settings (⚙) → Advanced Settings → Camera Account / RTSP**, enable RTSP, and create a camera username & password.
+3. Note the camera's local IP under **Device Info** and add it to `.env`:
+   ```env
+   TAPO_IP=192.168.1.100
+   TAPO_USER=admin
+   TAPO_PASSWORD=your-tapo-rtsp-password
+   TAPO_STREAM=main
+   TAPO_FALLBACK_CAMERA_INDEX=0   # optional: local USB/webcam fallback (set -1 to disable)
+   ```
+
+#### Camera 2: V380 IP Camera (Pen 2)
+First pair the V380 camera to your **2.4 GHz Wi-Fi** in the **V380 / V380 Pro app**, set a **device password**, and note its local IP.
+
+- **Option A — Newer Encrypted / Dual-Lens V380 Pro (Port `8800` Only — Recommended)**
+  Newer V380 Pro models keep RTSP port `554` closed and only stream over proprietary port `8800`. ChickenSee integrates with `camera-v380decoder` to decrypt and crop the stream automatically:
+  1. Build `V380Decoder.exe` into `tools/v380decoder-bin/V380Decoder.exe` (requires .NET 10 SDK + FFmpeg on PATH).
+  2. Discover your camera's Device ID and IP on the LAN:
+     ```powershell
+     tools\v380decoder-bin\V380Decoder.exe --discover
+     ```
+  3. Set these values in `.env`:
+     ```env
+     V380_IP=192.168.1.101
+     V380_USER=your-v380-device-user
+     V380_PASSWORD=your-v380-device-password
+     V380_RTSP_URL=rtsp://127.0.0.1:8554/live
+     V380_DEVICE_ID=123456789
+     V380_BRIDGE_QUALITY=hd        # native 2K HD source (or "sd" for lower CPU)
+     V380_VIEW=bottom              # "bottom" (bottom lens only), "top", or "full"
+     V380_BRIDGE_MAX_WIDTH=1280    # sharp 1280x720 HD output
+     V380_BRIDGE_RTSP_PORT=8554
+     V380_BRIDGE_HTTP_PORT=8088    # optional V380 PTZ/control Web UI
+     V380_ENABLED=true
+     ```
+  4. When you run `start.bat`, `python/v380_bridge.py` automatically launches `V380Decoder.exe` in the background and shuts it down cleanly when you exit. *(You can also run `start_v380_bridge.bat` standalone to debug or open the PTZ web UI at `http://127.0.0.1:8088`.)*
+
+- **Option B — Older V380 Models with Native RTSP (Port `554`)**
+  If your older V380 model supports `V380-camera-setup/ceshi.ini` on a FAT32 microSD card and opens port `554`, leave `V380_DEVICE_ID` and `V380_RTSP_URL` blank and only set `V380_IP`, `V380_USER`, `V380_PASSWORD`, `V380_STREAM=main`, and `V380_VIEW=bottom` (or `full`).
+
+- **Option C — USB Webcam as Camera 2**
+  Leave `V380_IP` / `V380_RTSP_URL` blank and set `V380_FALLBACK_CAMERA_INDEX=1`.
+
+---
+
+### Step 5 — Supabase Cloud Sync Table (Run Once)
+In your Supabase project → **SQL Editor**, create the `sensor_logs` table:
+
 ```sql
 CREATE TABLE IF NOT EXISTS sensor_logs (
   id              BIGINT       PRIMARY KEY,
   node_id         TEXT         NOT NULL DEFAULT 'default',
   recorded_at     TIMESTAMPTZ  NOT NULL,
 
-  -- DHT22
-  temperature     REAL,            -- °C  (null if sensor failed)
+  -- DHT11
+  temperature     REAL,            -- °C  (null if sensor disconnected)
   humidity        REAL,            -- %
 
-  -- MQ-137
-  ammonia_ppm     REAL,            -- ppm (converted)
+  -- MQ-135
+  ammonia_ppm     REAL,            -- ppm (Rs/R0 converted)
   ammonia_raw     INTEGER,         -- raw ADC 0–1023
 
-  -- LM386
-  sound_db        REAL,            -- dB  (converted)
-  sound_raw       INTEGER,         -- raw ADC 0–1023
+  -- KY-038
+  sound_db        REAL,            -- dB
+  sound_raw       INTEGER,         -- raw ADC 0–1023 (legacy)
 
-  -- Alert flags  0=normal  1=warning  2=critical
-  -- temp_status    : 1 = ≥ 30 °C
-  -- hum_status     : 1 = 40–49% or 71–75%   2 = < 40% or > 75%
-  -- ammonia_status : 1 = 10–24 ppm           2 = ≥ 25 ppm
-  -- sound_status   : 1 = > 75 dB
+  -- Alert flags: 0=OK, 1=WARN, 2=CRIT
   temp_status     SMALLINT NOT NULL DEFAULT 0,
   hum_status      SMALLINT NOT NULL DEFAULT 0,
   ammonia_status  SMALLINT NOT NULL DEFAULT 0,
   sound_status    SMALLINT NOT NULL DEFAULT 0
 );
 
-CREATE INDEX ON sensor_logs (recorded_at DESC);
-CREATE INDEX ON sensor_logs (ammonia_status) WHERE ammonia_status > 0;
-CREATE INDEX ON sensor_logs (sound_status)   WHERE sound_status   > 0;
+CREATE INDEX IF NOT EXISTS idx_sensor_logs_recorded_at ON sensor_logs (recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sensor_logs_node_id     ON sensor_logs (node_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sensor_logs_ammonia     ON sensor_logs (ammonia_status) WHERE ammonia_status > 0;
+CREATE INDEX IF NOT EXISTS idx_sensor_logs_sound       ON sensor_logs (sound_status)   WHERE sound_status   > 0;
 ```
 
-### 5 — Run
+Then copy your project's URL and API key into `SUPABASE_URL` and `SUPABASE_KEY` in `.env`.
 
-**Windows** — double-click `start.bat`
-(requires Python 3.10 or newer). On first run, the launcher creates `venv/`
-and installs all packages from `requirements.txt` into it. Later runs reuse
-that environment; changed requirements or an unfinished installation trigger
-another install. Setup errors stop the launcher instead of starting with
-missing dependencies.
+---
 
-The launcher runs `python/main.py`, which keeps sensor collection, camera
-recording, and Supabase syncing running together. Pending readings are uploaded
-at startup and then checked every **30 seconds** with the included saved
-settings. The console shows upload results and the time until the next check.
-Failed uploads remain in SQLite for retry on the next cycle. To change the
-interval, press **S** in the preview and adjust the sync setting.
+### Step 6 — Run ChickenSee
 
-**Linux mini PC:**
+**Windows**: Double-click **`start.bat`**
+- On first run, `start.bat` creates `venv/` and installs all dependencies from `requirements.txt`.
+- Automatically starts:
+  1. The V380 RTSP bridge (if `V380_DEVICE_ID` is configured)
+  2. The ESP32 HTTP collector & web dashboard at **`http://localhost:<ESP32_HTTP_PORT>/`**
+  3. The Supabase cloud sync worker
+  4. Two separate live preview windows: **`Sensor Feed - Tapo C530WS`** (Pen 1) and **`Sensor Feed - V380`** (Pen 2)
+
+**Linux mini PC**:
 ```bash
 chmod +x start.sh
 ./start.sh
 ```
 
-The logger starts with the saved settings and begins recording immediately.
-When the live preview window is visible, press **S** to open the settings.
-Recording and sensor collection continue while the settings window is open;
-click **Start Monitoring** to save and apply changes, or close it to keep the
-current settings.
+#### Preview Window Keyboard Controls
+With either camera window focused:
+- **`M`** — Save the current video + SQLite segment immediately on all cameras and start a fresh segment
+- **`S`** — Open Settings (recording and syncing continue in the background)
+- **`Q`** or **`Esc`** (or closing a window / `Ctrl+C`) — Finalize all recordings cleanly and exit
 
-### Paired video and sensor saves
+---
 
-With the **Sensor Feed** preview focused:
-- Press **M** to save the current segment immediately. Recording continues in a
-  new folder, and the automatic-save timer restarts.
-- Press **S** to open Settings. **Auto-save video + SQLite every** controls the
-  save interval (3 minutes through 8 hours).
-- Press **Q** or **Esc** to save the current segment and stop. Closing the
-  preview or using Ctrl+C also finalizes the current recording.
+## Paired Video & Sensor Recordings
 
-Each camera saves segments in its own subfolder under `recordings/`:
+Each camera writes independent recordings into its own subfolder under `recordings/`:
 
 ```text
 recordings/
 ├── tapo/
-│   └── rec_2026-10-10_14-30-00_123456/
+│   └── rec_2026-12-17_20-57-12_123456/
 │       ├── video.mp4
 │       └── sensors.sqlite
 └── v380/
-    └── rec_2026-10-10_14-30-00_654321/
+    └── rec_2026-12-17_20-57-12_654321/
         ├── video.mp4
         └── sensors.sqlite
 ```
 
-The standalone SQLite file contains:
-- `sensor_logs`: one snapshot per saved video frame, with `frame_index` (starting
-  at 0), `elapsed_seconds`, `video_time` (starting at `00:00`), sensor values,
-  raw ADC readings, alert flags, and the original reading timestamp.
-- `recording`: video filename, FPS, dimensions, start/end times, frame count,
-  duration, and save reason (`manual`, `automatic`, `schedule_end`, etc.).
-
-Elapsed sensor time follows the encoded MP4 timeline (`frame_index / fps`),
-so sensor snapshots match video playback even if the stream slows down.
-Snapshots repeat the latest displayed reading until a new reading arrives;
-missing readings remain N/A rather than being invented. `recorded_at` identifies
-the age of the reading; `captured_at` is when the frame snapshot was taken.
-The central SQLite database and Supabase sync continue unchanged.
-
-The sensor HUD is in a **separate black strip below the camera image**. The
-original image is not obscured, cropped, or resized; the MP4 is taller by the
-height of the strip. Detection should use the original camera region, excluding
-this strip. Left/right alignment and sensor visibility are adjustable in
-Settings. Old top-position settings are automatically mapped to the bottom.
-If the feed disconnects, the current pair is finalized and reconnection starts
-a fresh pair instead of hiding a gap in one recording.
-
-Keyboard controls require a desktop preview (`SHOW_PREVIEW=true`). With preview
-disabled, timed saves and clean-shutdown saves still work; M is unavailable.
+- **Separate HUD Strip**: Sensor readings are rendered in a black strip **below** the camera image so the video pixels are never covered.
+- **`sensors.sqlite`** inside each clip folder stores:
+  - `sensor_logs`: per-frame latest summary aligned to `frame_index` and `video_time` (`MM:SS`)
+  - `node_readings`: per-frame readings for each node shown on that camera (Pen 1 for Tapo, Pen 2 for V380)
+  - `recording`: clip metadata (FPS, dimensions, timestamps, frame count, and save reason: `manual`, `automatic`, `schedule_end`, `feed_lost`, or `shutdown`)
+- If a camera disconnects mid-clip, the current clip is finalized immediately and reconnection starts a new clip so there are no hidden time gaps.
 
 ---
 
-## Configuration
+## Alert Thresholds (§3.3.7.x Poultry Welfare Defaults)
 
-All settings are in `sensor/python/config.py` — every tunable value is marked `[CONFIG]`.
+Thresholds can be edited live (globally or per ESP32 node) via **Settings** in `http://localhost:<PORT>/`:
 
-| Setting | Default | Notes |
-|---------|---------|-------|
-| `SERIAL_PORT` | `COM4` / `/dev/ttyACM0` | Arduino USB port |
-| `SERIAL_BAUD` | `115200` | Must match Arduino sketch |
-| `TAPO_IP` | *(from .env)* | Camera's local IP address |
-| `TAPO_USER` | `admin` | RTSP username set in Tapo app |
-| `TAPO_PASSWORD` | *(from .env)* | RTSP password set in Tapo app |
-| `TAPO_STREAM` | `main` | `"main"` = 1080p/2K, `"sub"` = ~360p |
-| `TAPO_RECONNECT_DELAY_S` | `5.0` | Seconds between reconnect attempts |
-| `SHOW_PREVIEW` | `True` on Windows, `False` on Linux | Live preview window |
-| `VIDEO_SEGMENT_DURATION` | `3600` | Seconds per paired video/SQLite save (1 hour) |
-| `SYNC_INTERVAL_S` | `30` | Supabase sync every 30 s |
-| `MQ137_MAX_PPM` | `100` | Calibrate against reference gas |
+| Sensor | Normal (`OK`) | Warning (`WARN`) | Critical (`CRIT`) |
+|---|---|---|---|
+| **Temperature** | < 30 °C *(ideal 18–29 °C)* | ≥ 30 °C | — |
+| **Humidity** | 40–75 % *(ideal 50–70 %)* | 35–39 % or 76–80 % | < 35 % or > 80 % |
+| **Ammonia (NH3)** | < 10 ppm | 10–24.9 ppm | ≥ 25 ppm |
+| **Sound** | ≤ 75 dB | > 75 dB | — |
 
 ---
 
-## Alert Thresholds (§3.3.7.x)
+## Configuration Reference (`.env`)
 
-| Sensor | Normal | Warning | Critical |
-|--------|--------|---------|----------|
-| Temperature | 18–29 °C | ≥ 30 °C | — |
-| Humidity | 50–70 % | 40–49 % or 71–75 % | < 40 % or > 75 % |
-| Ammonia | < 10 ppm | 10–24 ppm | ≥ 25 ppm |
-| Sound | ≤ 75 dB | > 75 dB | — |
+| Variable | Default | Description |
+|---|---|---|
+| `ESP32_HTTP_HOST` | `0.0.0.0` | Bind address (`0.0.0.0` allows both `localhost` and LAN ESP32s) |
+| `ESP32_HTTP_PORT` | `8080` | Web dashboard & ESP32 HTTP port (use `8081` if `8080` is occupied) |
+| `ESP32_NODES` | `Pen1_UP_1,...,Pen2_Down_6` | Expected ESP32 node IDs |
+| `TAPO_HUD_NODES` | `Pen1_UP_1,Pen1_Middle_2,Pen1_Down_3` | Nodes shown & logged on Tapo camera |
+| `V380_HUD_NODES` | `Pen2_UP_4,Pen2_Middle_5,Pen2_Down_6` | Nodes shown & logged on V380 camera |
+| `TAPO_IP` / `TAPO_USER` / `TAPO_PASSWORD` | — | Tapo C530WS RTSP address and credentials |
+| `TAPO_FALLBACK_CAMERA_INDEX` | `0` | Local USB/webcam index if Tapo is unreachable (`-1` to disable) |
+| `V380_IP` / `V380_USER` / `V380_PASSWORD` | — | V380 IP camera address and device credentials |
+| `V380_DEVICE_ID` | *(blank)* | V380 Device ID to auto-start `V380Decoder.exe` bridge |
+| `V380_RTSP_URL` | *(blank)* | Direct/bridge RTSP URL (e.g., `rtsp://127.0.0.1:8554/live`) |
+| `V380_VIEW` | `full` (`bottom` recommended) | Dual-lens crop: `bottom`, `top`, or `full` |
+| `V380_BRIDGE_QUALITY` | `hd` | V380 bridge stream quality: `hd` (`2304×2592`) or `sd` (`640×720`) |
+| `V380_BRIDGE_MAX_WIDTH` | `1280` | Output width from V380 bridge (`1280` = 720p HD for bottom lens) |
+| `SHOW_PREVIEW` | `true` (Win) / `false` (Linux) | Open desktop OpenCV preview windows |
+| `MQ135_RL_KOHM` / `MQ135_R0_KOHM` | `10.0` / `15.8` | MQ-135 Rs/R0 clean-air calibration (`R0 = Rs_clean_air / 3.6`) |
+| `SIMULATE` | `false` | Set `true` to generate test data for all 6 nodes without hardware |
 
 ---
 
-## Auto-start on boot (Linux mini PC)
+## Troubleshooting
 
-Replace `youruser` below with the Linux account that will run the logger,
-and adjust the paths if the project doesn't live in that account's home
-directory.
+- **`WinError 10048: Cannot bind HTTP server on 0.0.0.0:8080`**: Another Windows service (such as NI `ApplicationWebServer`) is already using port `8080`. Set `ESP32_HTTP_PORT=8081` in `.env`, restart `start.bat`, and open `http://localhost:8081/`.
+- **`Access to port COMx is denied`** in Wi-Fi Setup: Close the **Arduino IDE Serial Monitor** (or any terminal using that COM port) and try again.
+- **ESP32 logs `AUTH_EXPIRE` or `NO_AP_FOUND`**: ESP32 only supports **2.4 GHz WPA2** (not 5 GHz or WPA3-only). Also ensure the MQ-135 heater isn't browning out a weak USB cable/port during Wi-Fi transmit.
+- **V380 says "Scan QR code to connect" every reboot**: Delete `ceshi.ini` from the microSD card (newer V380 firmware treats `ceshi.ini` as a factory test reset) and use the `V380Decoder` bridge in Step 4 instead.
+- **Run Automated Tests**:
+  ```cmd
+  venv\Scripts\python.exe -m unittest discover -s tests -v
+  ```
 
-```bash
-sudo nano /etc/systemd/system/sensor-logger.service
-```
+---
+
+## Optional: Auto-Start on Linux Mini PC (`systemd`)
+
 ```ini
+# /etc/systemd/system/chickensee.service
 [Unit]
-Description=Poultry Sensor Logger
-After=network.target
+Description=ChickenSee Poultry Monitoring System
+After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /home/youruser/sensor/python/main.py
-WorkingDirectory=/home/youruser/sensor
+ExecStart=/home/youruser/ChickenSee/venv/bin/python /home/youruser/ChickenSee/python/main.py
+WorkingDirectory=/home/youruser/ChickenSee
 Restart=always
 RestartSec=5
 User=youruser
-EnvironmentFile=/home/youruser/sensor/.env
+EnvironmentFile=/home/youruser/ChickenSee/.env
 
 [Install]
 WantedBy=multi-user.target
 ```
+
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable sensor-logger
-sudo systemctl start sensor-logger
-sudo journalctl -fu sensor-logger   # live logs
+sudo systemctl enable --now chickensee
+sudo journalctl -fu chickensee
 ```
-
----
-
-## Wiring
-
-| Sensor | Arduino Pin |
-|--------|------------|
-| DHT22 DATA | Digital 2 (+ 10 kΩ pull-up to 3.3 V) |
-| MQ-137 AOUT | A0 |
-| LM386 AOUT | A1 |

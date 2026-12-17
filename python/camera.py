@@ -472,6 +472,80 @@ def _probe_camera(
     return None
 
 
+def _endpoint_hint(
+    endpoints: list[tuple[str, str]], fallback_index: int | None
+) -> str:
+    """Return a password-free display label for a camera's configured target."""
+    if endpoints:
+        parsed = urlparse(endpoints[0][1])
+        host = parsed.hostname or ""
+        port = parsed.port or 554
+        if host:
+            return f"RTSP {host}:{port}"
+    if fallback_index is not None:
+        return f"Local camera #{fallback_index}"
+    return "No camera endpoint configured"
+
+
+def _make_offline_frame(
+    cam_name: str,
+    hint: str,
+    status_text: str = "OFFLINE — Retrying...",
+    width: int = 640,
+    height: int = 360,
+) -> np.ndarray:
+    """Create a dark status frame so offline cameras stay visible in preview."""
+    frame = np.full((height, width, 3), (32, 23, 18), dtype=np.uint8)
+    cv2.rectangle(frame, (12, 12), (width - 12, height - 12), (75, 62, 52), 1)
+    cv2.putText(
+        frame, cam_name, (28, height // 2 - 28),
+        _FONT, 0.95, _COLOR["text"], 2, _LINE_TYPE,
+    )
+    cv2.putText(
+        frame, status_text, (28, height // 2 + 12),
+        _FONT, 0.65, _COLOR["warn"], 2, _LINE_TYPE,
+    )
+    cv2.putText(
+        frame, hint, (28, height // 2 + 46),
+        _FONT, 0.52, _COLOR["separator"], 1, _LINE_TYPE,
+    )
+    return frame
+
+
+def _crop_frame(frame: np.ndarray, crop_mode: str | None) -> np.ndarray:
+    """Optionally crop a vertically-stacked dual-lens frame to top or bottom half."""
+    mode = (crop_mode or "full").strip().lower()
+    if mode not in ("bottom", "top"):
+        return frame
+    h = frame.shape[0]
+    half = (h // 4) * 2  # keep even height for MP4 codecs
+    if half <= 0:
+        return frame
+    if mode == "bottom":
+        return frame[half:half * 2, :]
+    return frame[:half, :]
+
+
+def _prepare_window_frame(
+    frame: np.ndarray,
+    footer_msg: str = "M: save | S: settings | Q: save and quit",
+    max_width: int = 960,
+) -> np.ndarray:
+    """Scale oversized preview frames for display and append a preview-only footer bar."""
+    canvas = frame.copy()
+    h, w = canvas.shape[:2]
+    if w > max_width and hasattr(cv2, "resize"):
+        scale = max_width / float(w)
+        canvas = cv2.resize(canvas, (max_width, max(1, int(round(h * scale)))))
+
+    _, cw = canvas.shape[:2]
+    bar = np.full((24, cw, 3), (18, 14, 12), dtype=np.uint8)
+    cv2.putText(
+        bar, footer_msg, (10, 16), _FONT, 0.42, _COLOR["text"], 1, _LINE_TYPE
+    )
+    return np.vstack([canvas, bar])
+
+
 # ── Per-camera worker ─────────────────────────────────────────────────────────
 def _camera_worker(
     cam_cfg: dict,
@@ -480,18 +554,31 @@ def _camera_worker(
     preview_frames: dict[str, np.ndarray | None],
     preview_lock: threading.Lock,
     initial_probe: dict | None = None,
+    keep_alive_on_offline: bool = False,
 ) -> None:
     cam_id = cam_cfg["id"]
     cam_name = cam_cfg["name"]
     window_title = cam_cfg["window_title"]
     endpoints = cam_cfg["endpoints"]
     fallback_index = cam_cfg.get("fallback_index")
+    hud_nodes = cam_cfg.get("hud_nodes") or None
     prefix = f"[camera:{cam_id}]"
+    hint = _endpoint_hint(endpoints, fallback_index)
 
     cap: cv2.VideoCapture | None = None
     endpoint_index: int | None = None
     using_rtsp = False
     source_label = ""
+
+    def _publish_offline(status_text: str) -> None:
+        if not config.SHOW_PREVIEW:
+            return
+        raw = _make_offline_frame(cam_name, hint, status_text=status_text)
+        data = collector.get_live()
+        nodes = collector.get_all_live(hud_nodes)
+        rendered = _draw_overlay(raw, data, 0, camera_name=cam_name, nodes=nodes)
+        with preview_lock:
+            preview_frames[window_title] = rendered
 
     # ── Initial connection ────────────────────────────────────────────────────
     if initial_probe is not None:
@@ -499,6 +586,17 @@ def _camera_worker(
         endpoint_index = initial_probe["endpoint_index"]
         using_rtsp = initial_probe["using_rtsp"]
         source_label = initial_probe["source_label"]
+    elif keep_alive_on_offline:
+        _publish_offline("Connecting...")
+        probe = _probe_camera(cam_cfg, stop_event)
+        if probe is not None:
+            cap = probe["cap"]
+            endpoint_index = probe["endpoint_index"]
+            using_rtsp = probe["using_rtsp"]
+            source_label = probe["source_label"]
+        else:
+            using_rtsp = bool(endpoints)
+            _publish_offline("OFFLINE — Retrying...")
     elif endpoints:
         print(
             f"{prefix} Connecting to {cam_name} "
@@ -533,7 +631,7 @@ def _camera_worker(
         print(f"{prefix} No RTSP endpoint configured for {cam_name}. Skipping.")
         return
 
-    if cap is None and not using_rtsp and fallback_index is not None:
+    if cap is None and not keep_alive_on_offline and not using_rtsp and fallback_index is not None:
         cap = _open_local_camera(fallback_index)
         if cap is None:
             print(
@@ -565,7 +663,8 @@ def _camera_worker(
         fallback_index=fallback_index,
         preview_frames=preview_frames,
         preview_lock=preview_lock,
-        hud_nodes=cam_cfg.get("hud_nodes") or None,
+        hud_nodes=hud_nodes,
+        cam_cfg=cam_cfg,
     )
 
 
@@ -582,9 +681,13 @@ def _record_loop(
     preview_frames: dict[str, np.ndarray | None],
     preview_lock: threading.Lock,
     hud_nodes: list[str] | None = None,
+    cam_cfg: dict | None = None,
 ) -> None:
     prefix = f"[camera:{cam_id}]"
+    hint = _endpoint_hint(endpoints, fallback_index)
     recording: Recording | None = None
+    next_retry_at = time.monotonic() + config.TAPO_RECONNECT_DELAY_S if cap is None else 0.0
+    was_connected = cap is not None
     try:
         while not stop_event.is_set():
             loop_start = time.monotonic()
@@ -597,22 +700,63 @@ def _record_loop(
                 if cap is not None:
                     cap.release()
                     cap = None
-                print(f"{prefix} Feed lost — retrying …")
-                if stop_event.wait(config.TAPO_RECONNECT_DELAY_S):
-                    break
-                if using_rtsp:
+                if was_connected:
+                    print(f"{prefix} Feed lost — retrying …")
+                    was_connected = False
+                    next_retry_at = time.monotonic() + config.TAPO_RECONNECT_DELAY_S
+
+                if config.SHOW_PREVIEW:
+                    raw_off = _make_offline_frame(
+                        cam_name, hint, status_text="OFFLINE — Retrying..."
+                    )
+                    data = collector.get_live()
+                    nodes = collector.get_all_live(hud_nodes)
+                    rendered = _draw_overlay(
+                        raw_off, data, 0, camera_name=cam_name, nodes=nodes
+                    )
+                    with preview_lock:
+                        preview_frames[window_title] = rendered
+
+                now = time.monotonic()
+                if now < next_retry_at:
+                    stop_event.wait(min(0.5, next_retry_at - now))
+                    continue
+
+                if cam_cfg is not None:
+                    probe = _probe_camera(cam_cfg, stop_event)
+                    if probe is not None:
+                        cap = probe["cap"]
+                        using_rtsp = probe["using_rtsp"]
+                        was_connected = True
+                        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        print(
+                            f"{prefix} Reconnected: {probe['source_label']} — "
+                            f"{actual_w}×{actual_h} @ {config.VIDEO_FPS} fps"
+                        )
+                    else:
+                        next_retry_at = time.monotonic() + config.TAPO_RECONNECT_DELAY_S
+                elif using_rtsp:
                     cap, _, _ = _open_rtsp_with_retries(
                         endpoints, 1, cam_name=cam_id, stop_event=stop_event
                     )
+                    was_connected = cap is not None
+                    if not was_connected:
+                        next_retry_at = time.monotonic() + config.TAPO_RECONNECT_DELAY_S
                 elif fallback_index is not None:
                     cap = _open_local_camera(fallback_index)
+                    was_connected = cap is not None
+                    if not was_connected:
+                        next_retry_at = time.monotonic() + config.TAPO_RECONNECT_DELAY_S
                 continue
 
+            was_connected = True
             active = _in_recording_window()
             data = collector.get_live()
             nodes = collector.get_all_live(hud_nodes)
             elapsed = recording.elapsed if recording else 0
-            raw_frame = frame
+            crop_mode = cam_cfg.get("crop") if cam_cfg else None
+            raw_frame = _crop_frame(frame, crop_mode)
             frame = _draw_overlay(
                 raw_frame, data, elapsed, camera_name=cam_name, nodes=nodes
             )
@@ -654,15 +798,8 @@ def _record_loop(
                 recording.write(frame, data, nodes=nodes)
 
             if config.SHOW_PREVIEW:
-                display = frame.copy()
-                msg = "M: save | S: settings | Q: save and quit"
-                if not active:
-                    msg = "REC PAUSED | S: settings | Q: quit"
-                # Controls are preview-only, not burned into the saved MP4.
-                cv2.putText(display, msg, (10, display.shape[0] - 4),
-                            _FONT, 0.4, _COLOR["text"], 1, _LINE_TYPE)
                 with preview_lock:
-                    preview_frames[window_title] = display
+                    preview_frames[window_title] = frame.copy()
 
             stop_event.wait(max(0, 1.0 / config.VIDEO_FPS - (time.monotonic() - loop_start)))
     except Exception as exc:
@@ -689,7 +826,96 @@ def run(
         print("[camera] No cameras configured — continuing sensor monitoring without video.")
         return
 
-    # Probe all configured cameras concurrently so startup only runs available ones.
+    preview_lock = threading.Lock()
+    manual_save_events: list[threading.Event] = []
+    workers: list[threading.Thread] = []
+
+    if config.SHOW_PREVIEW:
+        # In interactive preview mode, open a separate resizable window for each
+        # configured camera right away (with offline placeholders + auto-reconnect).
+        ordered_titles = [c["window_title"] for c in cameras]
+        preview_frames: dict[str, np.ndarray | None] = {
+            title: None for title in ordered_titles
+        }
+        for cam_cfg in cameras:
+            manual_evt = threading.Event()
+            manual_save_events.append(manual_evt)
+            t = threading.Thread(
+                target=_camera_worker,
+                args=(cam_cfg, stop_event, manual_evt, preview_frames, preview_lock, None, True),
+                name=f"camera-{cam_cfg['id']}",
+                daemon=True,
+            )
+            workers.append(t)
+            t.start()
+
+        print(
+            f"[camera] Opening separate preview windows for {len(cameras)} camera(s): "
+            + ", ".join(c["name"] for c in cameras)
+        )
+        print(
+            "[camera] Preview keys: M = save video + SQLite (all cameras), "
+            "S = settings, Q/Esc = save and quit."
+        )
+
+        shown_windows: set[str] = set()
+        try:
+            while not stop_event.is_set() and any(t.is_alive() for t in workers):
+                with preview_lock:
+                    snapshots = {
+                        title: frame
+                        for title, frame in preview_frames.items()
+                        if frame is not None
+                    }
+
+                footer = (
+                    "M: save | S: settings | Q: save and quit"
+                    if _in_recording_window()
+                    else "REC PAUSED | S: settings | Q: quit"
+                )
+                for idx, title in enumerate(ordered_titles):
+                    frame = snapshots.get(title)
+                    if frame is None:
+                        continue
+                    display = _prepare_window_frame(frame, footer_msg=footer)
+                    if title not in shown_windows:
+                        if hasattr(cv2, "namedWindow"):
+                            cv2.namedWindow(title, getattr(cv2, "WINDOW_NORMAL", 0))
+                        if hasattr(cv2, "resizeWindow"):
+                            dh, dw = display.shape[:2]
+                            win_w = min(640, dw)
+                            win_h = max(240, int(round(dh * (win_w / float(max(1, dw))))))
+                            cv2.resizeWindow(title, win_w, win_h)
+                        if hasattr(cv2, "moveWindow"):
+                            cv2.moveWindow(title, 40 + idx * 660, 40)
+                        shown_windows.add(title)
+                    cv2.imshow(title, display)
+
+                if shown_windows:
+                    key = cv2.waitKey(15) & 0xFF
+                    if key in (ord("m"), ord("M")):
+                        for evt in manual_save_events:
+                            evt.set()
+                    elif key in (ord("s"), ord("S")) and settings_requested is not None:
+                        settings_requested.set()
+                    elif key in (ord("q"), ord("Q"), 27):
+                        stop_event.set()
+                    else:
+                        for title in list(shown_windows):
+                            if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                                stop_event.set()
+                                break
+                else:
+                    stop_event.wait(0.05)
+        finally:
+            for t in workers:
+                t.join(timeout=5)
+            if shown_windows:
+                cv2.destroyAllWindows()
+            print("[camera] All camera threads stopped.")
+        return
+
+    # ── Headless mode (SHOW_PREVIEW=False): probe upfront and run available cameras ──
     probe_results: list[dict | None] = [None] * len(cameras)
     probe_threads: list[threading.Thread] = []
 
@@ -738,14 +964,7 @@ def run(
     else:
         print(f"[camera] Available: {avail_summary}")
 
-    preview_lock = threading.Lock()
-    preview_frames: dict[str, np.ndarray | None] = {
-        res["cam_cfg"]["window_title"]: None for res in available
-    }
-    shown_windows: set[str] = set()
-    manual_save_events: list[threading.Event] = []
-    workers: list[threading.Thread] = []
-
+    preview_frames = {res["cam_cfg"]["window_title"]: None for res in available}
     for res in available:
         cam_cfg = res["cam_cfg"]
         manual_evt = threading.Event()
@@ -759,47 +978,10 @@ def run(
         workers.append(t)
         t.start()
 
-    if config.SHOW_PREVIEW:
-        print(
-            "[camera] Preview keys: M = save video + SQLite (all cameras), "
-            "S = settings, Q/Esc = save and quit."
-        )
-
     try:
         while not stop_event.is_set() and any(t.is_alive() for t in workers):
-            if config.SHOW_PREVIEW:
-                with preview_lock:
-                    snapshots = {
-                        title: frame
-                        for title, frame in preview_frames.items()
-                        if frame is not None
-                    }
-
-                for title, frame in snapshots.items():
-                    cv2.imshow(title, frame)
-                    shown_windows.add(title)
-
-                if shown_windows:
-                    key = cv2.waitKey(15) & 0xFF
-                    if key in (ord("m"), ord("M")):
-                        for evt in manual_save_events:
-                            evt.set()
-                    elif key in (ord("s"), ord("S")) and settings_requested is not None:
-                        settings_requested.set()
-                    elif key in (ord("q"), ord("Q"), 27):
-                        stop_event.set()
-                    else:
-                        for title in list(shown_windows):
-                            if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
-                                stop_event.set()
-                                break
-                else:
-                    stop_event.wait(0.05)
-            else:
-                stop_event.wait(0.2)
+            stop_event.wait(0.2)
     finally:
         for t in workers:
             t.join(timeout=5)
-        if config.SHOW_PREVIEW and shown_windows:
-            cv2.destroyAllWindows()
         print("[camera] All camera threads stopped.")

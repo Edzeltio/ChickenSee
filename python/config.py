@@ -49,10 +49,15 @@ ESP32_NODE_IDS: list[str] = _parse_csv(
 # [CONFIG] Seconds without a reading before a node is shown as OFFLINE on HUD.
 ESP32_STALE_SECONDS: float = float(os.environ.get("ESP32_STALE_SECONDS", "15.0"))
 
-# [CONFIG] Optional per-camera HUD node filters (comma-separated).
-# Leave blank to display ALL nodes on both Tapo and V380 displays.
-TAPO_HUD_NODES: list[str] = _parse_csv(os.environ.get("TAPO_HUD_NODES", ""))
-V380_HUD_NODES: list[str] = _parse_csv(os.environ.get("V380_HUD_NODES", ""))
+# [CONFIG] Per-camera HUD node filters (comma-separated).
+# Default: Pen 1 on Tapo C530WS, Pen 2 on V380.
+# Set to blank (e.g. TAPO_HUD_NODES=) to display ALL nodes on that camera.
+TAPO_HUD_NODES: list[str] = _parse_csv(
+    os.environ.get("TAPO_HUD_NODES", "Pen1_UP_1,Pen1_Middle_2,Pen1_Down_3")
+)
+V380_HUD_NODES: list[str] = _parse_csv(
+    os.environ.get("V380_HUD_NODES", "Pen2_UP_4,Pen2_Middle_5,Pen2_Down_6")
+)
 
 # ── Serial Port (legacy Arduino Uno) ──────────────────────────────────────────
 # [CONFIG] USB port the Arduino Uno is connected to. Leave blank to auto-detect.
@@ -186,6 +191,10 @@ V380_PORT: int = int(os.environ.get("V380_PORT", "554"))
 V380_STREAM: str = os.environ.get("V380_STREAM", "main").strip().lower()
 V380_RTSP_PATH: str = os.environ.get("V380_RTSP_PATH", "").strip()
 V380_RTSP_URL: str = os.environ.get("V380_RTSP_URL", "").strip()
+# Dual-lens V380 view selection: "full" (both lenses), "bottom" (bottom lens only), "top" (top lens only)
+V380_VIEW: str = os.environ.get("V380_VIEW", "full").strip().lower()
+V380_DEVICE_ID: str = os.environ.get("V380_DEVICE_ID", "").strip()
+V380_BRIDGE_MAX_WIDTH: int = int(os.environ.get("V380_BRIDGE_MAX_WIDTH", "1280"))
 
 
 def get_v380_endpoints() -> list[tuple[str, str]]:
@@ -218,15 +227,26 @@ def get_camera_configs() -> list[dict]:
         }
     ]
     v380_endpoints = get_v380_endpoints()
-    if v380_endpoints:
+    if v380_endpoints or (
+        V380_ENABLED is not False and V380_FALLBACK_CAMERA_INDEX is not None
+    ):
+        # If the local V380Decoder bridge is configured, FFmpeg crops in-bridge
+        # (so camera.py must not double-crop). Otherwise crop in camera.py.
+        bridge_handles_crop = bool(V380_DEVICE_ID) and any(
+            "127.0.0.1" in url or "localhost" in url for _, url in v380_endpoints
+        )
+        sw_crop = "full" if bridge_handles_crop else (
+            V380_VIEW if V380_VIEW in ("bottom", "top") else "full"
+        )
         cameras.append(
             {
                 "id": "v380",
                 "name": "V380",
                 "window_title": "Sensor Feed - V380",
                 "endpoints": v380_endpoints,
-                "fallback_index": None,
+                "fallback_index": V380_FALLBACK_CAMERA_INDEX,
                 "hud_nodes": list(V380_HUD_NODES),
+                "crop": sw_crop,
             }
         )
     return cameras
@@ -252,6 +272,15 @@ _raw_fallback_index = os.environ.get("TAPO_FALLBACK_CAMERA_INDEX", "0").strip()
 TAPO_FALLBACK_CAMERA_INDEX: int | None = (
     int(_raw_fallback_index)
     if _raw_fallback_index and int(_raw_fallback_index) >= 0
+    else None
+)
+
+# [CONFIG] Optional local USB camera fallback index for Camera 2 (V380).
+# Leave blank or -1 to disable local fallback for Camera 2.
+_raw_v380_fallback_index = os.environ.get("V380_FALLBACK_CAMERA_INDEX", "").strip()
+V380_FALLBACK_CAMERA_INDEX: int | None = (
+    int(_raw_v380_fallback_index)
+    if _raw_v380_fallback_index and int(_raw_v380_fallback_index) >= 0
     else None
 )
 

@@ -17,3 +17,7 @@ __pycache__/
 
 # Generated video recordings.
 /recordings/
+
+# Local third-party bridge tools (e.g. camera-v380decoder).
+
+/tools/
